@@ -54,13 +54,25 @@ export async function GET(request: NextRequest) {
     }
 
     const sendRes = await enviarReportePolizasAction(
-      configRes.data.destinatarios
+      configRes.data.destinatarios,
+      { skipIfEmpty: true }
     );
 
     if (!sendRes.success) {
       return NextResponse.json(
         { success: false, error: sendRes.error },
         { status: 500 }
+      );
+    }
+
+    if (sendRes.skipped) {
+      return NextResponse.json(
+        {
+          success: true,
+          skipped: true,
+          reason: sendRes.reason,
+        },
+        { status: 200 }
       );
     }
 

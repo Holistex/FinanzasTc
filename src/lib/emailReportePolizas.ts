@@ -1,5 +1,4 @@
 import { GarantiaItemWithRelations } from "@/types/database.types";
-import { calculateDiasRestantes } from "@/lib/garantias-utils";
 import { formatDateCL } from "@/lib/utils";
 
 function escapeHtml(value: string | number | null | undefined): string {
@@ -35,27 +34,68 @@ function formatFechaHoraSantiago(fecha: Date): string {
   }
 }
 
-export function generarHtmlReportePolizas(
+export function calcularDiasRestantesSantiago(
+  fechaVencimiento: string | null | undefined,
+  fechaReferencia: Date = new Date()
+): number {
+  if (!fechaVencimiento) return 0;
+  const parts = fechaVencimiento.split("-");
+  if (parts.length < 3) return 0;
+  const targetYear = parseInt(parts[0], 10);
+  const targetMonth = parseInt(parts[1], 10);
+  const targetDay = parseInt(parts[2], 10);
+  if (isNaN(targetYear) || isNaN(targetMonth) || isNaN(targetDay)) return 0;
+
+  let todayYear: number;
+  let todayMonth: number;
+  let todayDay: number;
+
+  try {
+    const santiagoDate = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Santiago",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(fechaReferencia);
+    const [y, m, d] = santiagoDate.split("-").map((n) => parseInt(n, 10));
+    todayYear = y;
+    todayMonth = m;
+    todayDay = d;
+  } catch {
+    todayYear = fechaReferencia.getFullYear();
+    todayMonth = fechaReferencia.getMonth() + 1;
+    todayDay = fechaReferencia.getDate();
+  }
+
+  const targetUtc = Date.UTC(targetYear, targetMonth - 1, targetDay);
+  const todayUtc = Date.UTC(todayYear, todayMonth - 1, todayDay);
+  return Math.round((targetUtc - todayUtc) / (1000 * 60 * 60 * 24));
+}
+
+export interface ReportePolizasBuildResult {
+  html: string;
+  totalActivas: number;
+  totalPorVencer: number;
+  montoPorVencerUf: number;
+  montoPorVencerUfFormatted: string;
+}
+
+export function construirReportePolizasPorVencer(
   polizas: GarantiaItemWithRelations[],
   fechaReporte: Date = new Date()
-): string {
+): ReportePolizasBuildResult {
   const sorted = [...polizas].sort((a, b) =>
     (a.fecha_vencimiento || "").localeCompare(b.fecha_vencimiento || "")
   );
 
-  let totalMontoUf = 0;
   let vigentesCount = 0;
   let porVencerCount = 0;
   let vencidasCount = 0;
+  let montoPorVencerUf = 0;
 
   const enriched = sorted.map((p) => {
     const montoUf = Number(p.monto_uf ?? p.monto ?? 0);
-    totalMontoUf += montoUf;
-
-    const dias =
-      typeof p.dias_restantes === "number"
-        ? p.dias_restantes
-        : calculateDiasRestantes(p.fecha_vencimiento);
+    const dias = calcularDiasRestantesSantiago(p.fecha_vencimiento, fechaReporte);
 
     let estadoLabel = "Vigente";
     let estadoColor = "#16A34A";
@@ -63,8 +103,9 @@ export function generarHtmlReportePolizas(
 
     if (dias > 30) {
       vigentesCount += 1;
-    } else if (dias >= 1) {
+    } else if (dias >= 1 && dias <= 30) {
       porVencerCount += 1;
+      montoPorVencerUf += montoUf;
       estadoLabel = "Por Vencer";
       estadoColor = "#D97706";
       estadoBg = "#FEF3C7";
@@ -85,16 +126,21 @@ export function generarHtmlReportePolizas(
     };
   });
 
+  const polizasPorVencer = enriched.filter(
+    (p) => p.dias >= 1 && p.dias <= 30
+  );
+
   const fechaFormateada = formatFechaHoraSantiago(fechaReporte);
+  const montoPorVencerUfFormatted = formatUf(montoPorVencerUf);
 
   const rowsHtml =
-    enriched.length === 0
+    polizasPorVencer.length === 0
       ? `<tr>
-          <td colspan="11" style="padding:20px;text-align:center;color:#64748B;font-size:12px;border-bottom:1px solid #E2E8F0;">
-            No existen pólizas de garantía registradas actualmente.
+          <td colspan="11" style="padding:22px;text-align:center;color:#64748B;font-size:12px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFC;">
+            No existen pólizas próximas a vencer en los próximos 30 días.
           </td>
         </tr>`
-      : enriched
+      : polizasPorVencer
           .map((p, idx) => {
             const rowBg = idx % 2 === 0 ? "#FFFFFF" : "#F8FAFC";
             const contrafianzaText = p.contrafianza
@@ -128,12 +174,12 @@ export function generarHtmlReportePolizas(
           })
           .join("");
 
-  return `<!DOCTYPE html>
+  const html = `<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Reporte Ejecutivo de Pólizas de Garantía</title>
+  <title>Reporte Ejecutivo de Pólizas Por Vencer</title>
 </head>
 <body style="margin:0;padding:0;background-color:#F1F5F9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0F172A;">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F5F9;padding:24px 12px;">
@@ -175,9 +221,9 @@ export function generarHtmlReportePolizas(
                     <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#64748B;margin-bottom:4px;">Total Pólizas Activas</div>
                     <div style="font-size:20px;font-weight:800;color:#0F172A;font-family:monospace;">${enriched.length}</div>
                   </td>
-                  <td width="20%" style="background-color:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;padding:12px 14px;text-align:center;">
-                    <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#64748B;margin-bottom:4px;">Monto Total (UF)</div>
-                    <div style="font-size:18px;font-weight:800;color:#0F172A;font-family:monospace;">UF ${escapeHtml(formatUf(totalMontoUf))}</div>
+                  <td width="20%" style="background-color:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;padding:12px 14px;text-align:center;">
+                    <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#D97706;margin-bottom:4px;">Monto Por Vencer (UF)</div>
+                    <div style="font-size:18px;font-weight:800;color:#B45309;font-family:monospace;">UF ${escapeHtml(montoPorVencerUfFormatted)}</div>
                   </td>
                   <td width="20%" style="background-color:#F0FDF4;border:1px solid #BBF7D0;border-radius:8px;padding:12px 14px;text-align:center;">
                     <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#16A34A;margin-bottom:4px;">Vigentes (&gt; 30 días)</div>
@@ -196,9 +242,18 @@ export function generarHtmlReportePolizas(
             </td>
           </tr>
 
+          <!-- Subtítulo Tabla -->
+          <tr>
+            <td style="padding:8px 28px 8px 28px;">
+              <div style="font-size:12px;font-weight:800;letter-spacing:0.6px;text-transform:uppercase;color:#B45309;border-left:4px solid #D97706;padding-left:10px;">
+                DETALLE DE PÓLIZAS POR VENCER (PRÓXIMOS 1 A 30 DÍAS)
+              </div>
+            </td>
+          </tr>
+
           <!-- Tabla Detallada -->
           <tr>
-            <td style="padding:12px 28px 24px 28px;">
+            <td style="padding:6px 28px 24px 28px;">
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border:1px solid #E2E8F0;border-radius:8px;overflow:hidden;">
                 <thead>
                   <tr style="background-color:#0F172A;color:#FFFFFF;">
@@ -242,4 +297,19 @@ export function generarHtmlReportePolizas(
   </table>
 </body>
 </html>`;
+
+  return {
+    html,
+    totalActivas: enriched.length,
+    totalPorVencer: polizasPorVencer.length,
+    montoPorVencerUf,
+    montoPorVencerUfFormatted,
+  };
+}
+
+export function generarHtmlReportePolizas(
+  polizas: GarantiaItemWithRelations[],
+  fechaReporte: Date = new Date()
+): string {
+  return construirReportePolizasPorVencer(polizas, fechaReporte).html;
 }

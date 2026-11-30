@@ -7,7 +7,7 @@ import {
 } from "@/lib/supabase/server";
 import { assertIsAdmin } from "@/lib/auth/session";
 import { getPolizasGarantiasAction } from "@/actions/garantias.actions";
-import { generarHtmlReportePolizas } from "@/lib/emailReportePolizas";
+import { construirReportePolizasPorVencer } from "@/lib/emailReportePolizas";
 
 const MODULO_POLIZAS = "POLIZAS_GARANTIA";
 
@@ -201,9 +201,12 @@ export async function guardarConfigReportePolizasAction(input: {
 }
 
 export async function enviarReportePolizasAction(
-  destinatariosCustom?: string[]
+  destinatariosCustom?: string[],
+  options?: { skipIfEmpty?: boolean }
 ): Promise<{
   success: boolean;
+  skipped?: boolean;
+  reason?: string;
   destinatarios?: string[];
   totalPolizas?: number;
   ultimo_envio?: string;
@@ -238,7 +241,21 @@ export async function enviarReportePolizasAction(
 
     const { items: polizas } = await getPolizasGarantiasAction();
     const ahora = new Date();
-    const html = generarHtmlReportePolizas(polizas, ahora);
+    const {
+      html,
+      totalPorVencer,
+      montoPorVencerUfFormatted,
+    } = construirReportePolizasPorVencer(polizas, ahora);
+
+    if (options?.skipIfEmpty && totalPorVencer === 0) {
+      return {
+        success: true,
+        skipped: true,
+        totalPolizas: 0,
+        reason:
+          "No existen pólizas próximas a vencer en los próximos 30 días.",
+      };
+    }
 
     const fechaTitulo = new Intl.DateTimeFormat("es-CL", {
       timeZone: "America/Santiago",
@@ -260,7 +277,7 @@ export async function enviarReportePolizasAction(
       body: JSON.stringify({
         from: fromEmail,
         to: destinatarios,
-        subject: `Reporte Ejecutivo Pólizas de Garantía — Tensacon (${fechaTitulo})`,
+        subject: `[TENSACON] Alerta Pólizas Por Vencer — ${totalPorVencer} Documentos (UF ${montoPorVencerUfFormatted}) | ${fechaTitulo}`,
         html,
       }),
     });
@@ -313,7 +330,7 @@ export async function enviarReportePolizasAction(
     return {
       success: true,
       destinatarios,
-      totalPolizas: polizas.length,
+      totalPolizas: totalPorVencer,
       ultimo_envio: ultimoEnvioIso,
     };
   } catch (err: any) {
