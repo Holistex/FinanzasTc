@@ -7,6 +7,7 @@ import {
 import {
   getMandantesAction,
   getCompaniasAction,
+  getEstadosGarantiasAction,
 } from "@/actions/garantias-mantenedores.actions";
 import { getMantenedorOnAction } from "@/actions/mantenedor-on.actions";
 import { getBancosAction } from "@/actions/mantenedores.actions";
@@ -18,15 +19,23 @@ export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 export default async function BoletasGarantiasPage() {
-  const [session, { items, kpis }, mandantes, companias, catalogoOn, bancos] =
-    await Promise.all([
-      getServerUserSession(),
-      getBoletasGarantiasAction(),
-      getMandantesAction(),
-      getCompaniasAction(),
-      getMantenedorOnAction(undefined, "Activos"),
-      getBancosAction(undefined, true),
-    ]);
+  const [
+    session,
+    { items, kpis },
+    mandantes,
+    companias,
+    catalogoOn,
+    bancos,
+    estadosGestion,
+  ] = await Promise.all([
+    getServerUserSession(),
+    getBoletasGarantiasAction(),
+    getMandantesAction(),
+    getCompaniasAction(),
+    getMantenedorOnAction(undefined, "Activos"),
+    getBancosAction(undefined, true),
+    getEstadosGarantiasAction({ tipoDocumento: "BOLETA", onlyActive: true }),
+  ]);
 
   const { canManage } = getModuleAccess(session, ["garantias_boletas"]);
 
@@ -39,6 +48,7 @@ export default async function BoletasGarantiasPage() {
       companias={companias}
       catalogoOn={catalogoOn}
       bancos={bancos}
+      estadosGestion={estadosGestion}
       onFetchAction={getBoletasGarantiasAction}
       onUpsertAction={upsertBoletaGarantiaAction}
       onRenovarAction={renovarGarantiaAction}

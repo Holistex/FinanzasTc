@@ -22,8 +22,15 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import {
+  ListChecks,
+  FileCheck2,
+  CheckCircle2,
+  XCircle,
+} from "lucide-react";
+import {
   MantenedorMandante,
   MantenedorCompania,
+  MantenedorEstadoGarantia,
 } from "@/types/database.types";
 import {
   getMandantesAction,
@@ -32,21 +39,49 @@ import {
   getCompaniasAction,
   upsertCompaniaAction,
   deleteCompaniaAction,
+  getEstadosGarantiasAction,
+  crearEstadoGarantiaAction,
+  editarEstadoGarantiaAction,
+  toggleEstadoGarantiaAction,
+  eliminarEstadoGarantiaAction,
 } from "@/actions/garantias-mantenedores.actions";
 import { cn, formatDateCL, formatRutDisplay } from "@/lib/utils";
 
 interface MandantesCompaniasClientProps {
   initialMandantes: MantenedorMandante[];
   initialCompanias: MantenedorCompania[];
+  initialEstadosBoletas?: MantenedorEstadoGarantia[];
+  initialEstadosPolizas?: MantenedorEstadoGarantia[];
   canManage?: boolean;
 }
 
 export function MandantesCompaniasClient({
   initialMandantes,
   initialCompanias,
+  initialEstadosBoletas = [],
+  initialEstadosPolizas = [],
   canManage = false,
 }: MandantesCompaniasClientProps) {
-  const [activeTab, setActiveTab] = useState<"MANDANTES" | "COMPANIAS">("MANDANTES");
+  const [activeTab, setActiveTab] = useState<
+    "MANDANTES" | "COMPANIAS" | "ESTADOS_BOLETAS" | "ESTADOS_POLIZAS"
+  >("MANDANTES");
+  const [estadosBoletas, setEstadosBoletas] =
+    useState<MantenedorEstadoGarantia[]>(initialEstadosBoletas);
+  const [estadosPolizas, setEstadosPolizas] =
+    useState<MantenedorEstadoGarantia[]>(initialEstadosPolizas);
+  const [searchEstadosBoletas, setSearchEstadosBoletas] = useState("");
+  const [searchEstadosPolizas, setSearchEstadosPolizas] = useState("");
+  const [isEstadoModalOpen, setIsEstadoModalOpen] = useState(false);
+  const [editingEstado, setEditingEstado] =
+    useState<MantenedorEstadoGarantia | null>(null);
+  const [estadoTipoDoc, setEstadoTipoDoc] = useState<"BOLETA" | "POLIZA">(
+    "BOLETA"
+  );
+  const [estadoForm, setEstadoForm] = useState({
+    nombre: "",
+    orden: 10,
+    activo: true,
+  });
   const [mandantes, setMandantes] = useState<MantenedorMandante[]>(initialMandantes);
   const [companias, setCompanias] = useState<MantenedorCompania[]>(initialCompanias);
 
@@ -218,6 +253,125 @@ export function MandantesCompaniasClient({
     }
   };
 
+  // Estados de Garantías handlers
+  const refreshEstados = async (
+    tipoDoc: "BOLETA" | "POLIZA",
+    query?: string
+  ) => {
+    const q =
+      query !== undefined
+        ? query
+        : tipoDoc === "BOLETA"
+        ? searchEstadosBoletas
+        : searchEstadosPolizas;
+    const res = await getEstadosGarantiasAction({
+      tipoDocumento: tipoDoc,
+      searchQuery: q,
+    });
+    if (tipoDoc === "BOLETA") {
+      setEstadosBoletas(res);
+    } else {
+      setEstadosPolizas(res);
+    }
+  };
+
+  const handleSearchEstados = (tipoDoc: "BOLETA" | "POLIZA", q: string) => {
+    if (tipoDoc === "BOLETA") {
+      setSearchEstadosBoletas(q);
+    } else {
+      setSearchEstadosPolizas(q);
+    }
+    setCurrentPage(1);
+    startTransition(async () => {
+      await refreshEstados(tipoDoc, q);
+    });
+  };
+
+  const openCreateEstado = (tipoDoc: "BOLETA" | "POLIZA") => {
+    setEditingEstado(null);
+    setEstadoTipoDoc(tipoDoc);
+    setEstadoForm({
+      nombre: "",
+      orden: 10,
+      activo: true,
+    });
+    setFormError(null);
+    setIsEstadoModalOpen(true);
+  };
+
+  const openEditEstado = (item: MantenedorEstadoGarantia) => {
+    setEditingEstado(item);
+    setEstadoTipoDoc(item.tipo_documento);
+    setEstadoForm({
+      nombre: item.nombre,
+      orden: item.orden ?? 10,
+      activo: item.activo,
+    });
+    setFormError(null);
+    setIsEstadoModalOpen(true);
+  };
+
+  const handleSaveEstado = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    setIsSubmitting(true);
+    try {
+      const res = editingEstado
+        ? await editarEstadoGarantiaAction({
+            id: editingEstado.id,
+            nombre: estadoForm.nombre,
+            orden: Number(estadoForm.orden) || 10,
+            activo: estadoForm.activo,
+          })
+        : await crearEstadoGarantiaAction({
+            tipo_documento: estadoTipoDoc,
+            nombre: estadoForm.nombre,
+            orden: Number(estadoForm.orden) || 10,
+            activo: estadoForm.activo,
+          });
+
+      if (!res.success) {
+        setFormError(res.error || "Error al guardar el estado.");
+        return;
+      }
+
+      await refreshEstados(estadoTipoDoc);
+      setIsEstadoModalOpen(false);
+    } catch (err: any) {
+      setFormError(err?.message || "Error inesperado al guardar el estado.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleToggleEstado = async (item: MantenedorEstadoGarantia) => {
+    const res = await toggleEstadoGarantiaAction({
+      id: item.id,
+      activo: !item.activo,
+    });
+    if (!res.success) {
+      alert(res.error || "Error al cambiar el estado.");
+      return;
+    }
+    await refreshEstados(item.tipo_documento);
+  };
+
+  const handleDeleteEstado = async (item: MantenedorEstadoGarantia) => {
+    if (
+      !confirm(
+        `¿Confirmas la eliminación del estado "${item.nombre}"? Esta acción no se puede deshacer.`
+      )
+    ) {
+      return;
+    }
+    const res = await eliminarEstadoGarantiaAction(item.id);
+    if (!res.success) {
+      alert(res.error || "Error eliminando el estado.");
+      return;
+    }
+    await refreshEstados(item.tipo_documento);
+  };
+
   const handleDeleteCompania = async (item: MantenedorCompania) => {
     if (
       !confirm(
@@ -262,13 +416,25 @@ export function MandantesCompaniasClient({
                 <Plus className="h-4 w-4" />
                 Nuevo Mandante
               </button>
-            ) : (
+            ) : activeTab === "COMPANIAS" ? (
               <button
                 onClick={openCreateCompania}
                 className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#E05A10] text-white text-xs font-semibold hover:bg-[#c94e0d] transition-colors shadow-sm"
               >
                 <Plus className="h-4 w-4" />
                 Nueva Compañía / Banco
+              </button>
+            ) : (
+              <button
+                onClick={() =>
+                  openCreateEstado(
+                    activeTab === "ESTADOS_BOLETAS" ? "BOLETA" : "POLIZA"
+                  )
+                }
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#E05A10] text-white text-xs font-semibold hover:bg-[#c94e0d] transition-colors shadow-sm"
+              >
+                <Plus className="h-4 w-4" />
+                Nuevo Estado
               </button>
             )}
           </div>
@@ -277,9 +443,12 @@ export function MandantesCompaniasClient({
 
       {/* Tabs */}
       <SegmentedTabs
-        ariaLabel="Vistas de mandantes y compañías"
+        ariaLabel="Vistas de mandantes, compañías y estados"
         activeTab={activeTab}
-        onChange={setActiveTab}
+        onChange={(tab) => {
+          setActiveTab(tab);
+          setCurrentPage(1);
+        }}
         tabs={[
           {
             id: "MANDANTES",
@@ -292,6 +461,18 @@ export function MandantesCompaniasClient({
             label: "Compañías Aseguradoras / Bancos Emisores",
             icon: ShieldCheck,
             count: companias.length,
+          },
+          {
+            id: "ESTADOS_BOLETAS",
+            label: "Estados Boletas",
+            icon: ListChecks,
+            count: estadosBoletas.length,
+          },
+          {
+            id: "ESTADOS_POLIZAS",
+            label: "Estados Pólizas",
+            icon: FileCheck2,
+            count: estadosPolizas.length,
           },
         ]}
       />
@@ -556,6 +737,252 @@ export function MandantesCompaniasClient({
               pageSize={GLOBAL_PAGE_SIZE}
               onPageChange={setCurrentPage}
             />
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3 & 4: ESTADOS BOLETAS / ESTADOS PÓLIZAS */}
+      {(activeTab === "ESTADOS_BOLETAS" || activeTab === "ESTADOS_POLIZAS") && (() => {
+        const isBoleta = activeTab === "ESTADOS_BOLETAS";
+        const tipoDoc: "BOLETA" | "POLIZA" = isBoleta ? "BOLETA" : "POLIZA";
+        const items = isBoleta ? estadosBoletas : estadosPolizas;
+        const searchValue = isBoleta ? searchEstadosBoletas : searchEstadosPolizas;
+        const paginatedItems = items.slice(
+          (currentPage - 1) * GLOBAL_PAGE_SIZE,
+          currentPage * GLOBAL_PAGE_SIZE
+        );
+
+        return (
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3 rounded-lg border border-slate-200 shadow-xs">
+              <div className="relative flex-1 max-w-md">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder={`Buscar estado de ${isBoleta ? "Boleta" : "Póliza"} por nombre...`}
+                  value={searchValue}
+                  onChange={(e) => handleSearchEstados(tipoDoc, e.target.value)}
+                  className="w-full pl-9 pr-3 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-[#E05A10]/20 focus:border-[#E05A10]"
+                />
+              </div>
+              <div className="text-xs text-slate-500">
+                Mostrando <span className="font-semibold text-slate-700">{items.length}</span>{" "}
+                estado(s) configurado(s)
+              </div>
+            </div>
+
+            <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                      <th className="py-3 px-4 w-24 text-center">Orden</th>
+                      <th className="py-3 px-4">Nombre del Estado</th>
+                      <th className="py-3 px-4 w-36 text-center">Estado</th>
+                      <th className="py-3 px-4 w-32 text-center">Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {paginatedItems.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-12 text-center text-slate-400">
+                          No hay estados registrados para {isBoleta ? "Boletas" : "Pólizas"}.
+                        </td>
+                      </tr>
+                    ) : (
+                      paginatedItems.map((est) => (
+                        <tr
+                          key={est.id}
+                          className="hover:bg-slate-50/70 transition-colors"
+                        >
+                          <td className="py-3 px-4 text-center font-mono font-semibold text-slate-600">
+                            {est.orden}
+                          </td>
+                          <td className="py-3 px-4 font-semibold text-slate-800">
+                            {est.nombre}
+                          </td>
+                          <td className="py-3 px-4 text-center whitespace-nowrap">
+                            {est.activo ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                <CheckCircle2 className="h-3 w-3" />
+                                Activo
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-500 border border-slate-200">
+                                <XCircle className="h-3 w-3" />
+                                Inactivo
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-center whitespace-nowrap">
+                            {canManage ? (
+                              <div className="flex items-center justify-center gap-1">
+                                <button
+                                  onClick={() => openEditEstado(est)}
+                                  className="p-1.5 rounded hover:bg-slate-100 text-slate-500 hover:text-slate-800 transition-colors"
+                                  title="Editar estado"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  onClick={() => handleToggleEstado(est)}
+                                  className={cn(
+                                    "p-1.5 rounded transition-colors",
+                                    est.activo
+                                      ? "hover:bg-amber-50 text-amber-600"
+                                      : "hover:bg-emerald-50 text-emerald-600"
+                                  )}
+                                  title={est.activo ? "Desactivar estado" : "Activar estado"}
+                                >
+                                  {est.activo ? (
+                                    <XCircle className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteEstado(est)}
+                                  className="p-1.5 rounded hover:bg-red-50 text-slate-400 hover:text-red-600 transition-colors"
+                                  title="Eliminar estado"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">
+                                Solo lectura
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <TablePagination
+                currentPage={currentPage}
+                totalItems={items.length}
+                pageSize={GLOBAL_PAGE_SIZE}
+                onPageChange={setCurrentPage}
+              />
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL ESTADO DE GARANTÍA (CREAR / EDITAR) */}
+      {isEstadoModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 animate-in fade-in duration-150">
+          <div className="w-[95vw] sm:w-full max-w-md max-h-[90vh] overflow-y-auto bg-white rounded-xl shadow-2xl border border-slate-200">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/60">
+              <div className="flex items-center gap-2.5">
+                <div className="h-8 w-8 rounded bg-orange-100 text-[#E05A10] flex items-center justify-center">
+                  {estadoTipoDoc === "BOLETA" ? (
+                    <ListChecks className="h-4 w-4" />
+                  ) : (
+                    <FileCheck2 className="h-4 w-4" />
+                  )}
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    {editingEstado
+                      ? `Editar Estado (${estadoTipoDoc === "BOLETA" ? "Boleta" : "Póliza"})`
+                      : `Nuevo Estado (${estadoTipoDoc === "BOLETA" ? "Boleta" : "Póliza"})`}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Disponible en la Bitácora de Gestiones
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setIsEstadoModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-md"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEstado} className="p-6 space-y-4">
+              {formError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                  {formError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Nombre del Estado <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="ej. Se consulta a cliente / esperando respuesta"
+                  value={estadoForm.nombre}
+                  onChange={(e) =>
+                    setEstadoForm((prev) => ({
+                      ...prev,
+                      nombre: e.target.value,
+                    }))
+                  }
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#E05A10]/20 focus:border-[#E05A10]"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-4 items-end">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Orden
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={estadoForm.orden}
+                    onChange={(e) =>
+                      setEstadoForm((prev) => ({
+                        ...prev,
+                        orden: Number(e.target.value) || 10,
+                      }))
+                    }
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#E05A10]/20 focus:border-[#E05A10] font-mono"
+                  />
+                </div>
+
+                <label className="flex items-center gap-2 pb-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={estadoForm.activo}
+                    onChange={(e) =>
+                      setEstadoForm((prev) => ({
+                        ...prev,
+                        activo: e.target.checked,
+                      }))
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-[#E05A10] focus:ring-[#E05A10]"
+                  />
+                  <span className="text-xs font-semibold text-slate-700">
+                    Activo en desplegable
+                  </span>
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsEstadoModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 rounded-lg hover:bg-slate-100 transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#E05A10] hover:bg-[#c94e0d] rounded-lg transition-colors disabled:opacity-50"
+                >
+                  {isSubmitting ? "Guardando..." : "Guardar Estado"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

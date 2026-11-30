@@ -668,7 +668,20 @@ export type EstadoGestionGarantia =
   | "En negociación con ejecutivos / banco"
   | "Cotizando con nueva entidad"
   | "Solicitud de devolución / finiquito"
-  | "Otra gestión";
+  | "Se consulta a cliente / esperando respuesta"
+  | "No se renovará"
+  | "Otra gestión"
+  | (string & {});
+
+export interface MantenedorEstadoGarantia {
+  id: string;
+  tipo_documento: "BOLETA" | "POLIZA";
+  nombre: string;
+  orden: number;
+  activo: boolean;
+  created_at: string;
+  updated_at?: string;
+}
 
 export interface GestionGarantia {
   id: string;

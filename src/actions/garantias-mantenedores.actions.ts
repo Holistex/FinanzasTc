@@ -9,6 +9,7 @@ import { readLocalDb, writeLocalDb } from "@/lib/supabase/local-fallback-db";
 import {
   MantenedorMandante,
   MantenedorCompania,
+  MantenedorEstadoGarantia,
 } from "@/types/database.types";
 import { normalizeRut } from "@/lib/utils";
 import { assertIsAdmin } from "@/lib/auth/session";
@@ -369,4 +370,333 @@ export async function deleteCompaniaAction(id: string): Promise<void> {
   revalidatePath("/configuracion/mandantes-companias");
   revalidatePath("/gestion-garantias/boletas-garantias");
   revalidatePath("/gestion-garantias/polizas-garantias");
+}
+
+// ============================================================================
+// 3. MANTENEDOR: ESTADOS DE GESTIÓN (BOLETAS Y PÓLIZAS)
+// ============================================================================
+
+const DEFAULT_ESTADOS_GARANTIA_SEED: Array<{ nombre: string; orden: number }> = [
+  { nombre: "En trámite de renovación", orden: 1 },
+  { nombre: "Evaluación con créditos / finanzas", orden: 2 },
+  { nombre: "En negociación con ejecutivos / banco", orden: 3 },
+  { nombre: "Cotizando con nueva entidad", orden: 4 },
+  { nombre: "Solicitud de devolución / finiquito", orden: 5 },
+  { nombre: "Se consulta a cliente / esperando respuesta", orden: 6 },
+  { nombre: "No se renovará", orden: 7 },
+  { nombre: "Otra gestión", orden: 8 },
+];
+
+function buildFallbackEstadosGarantia(
+  tipoDocumento: "BOLETA" | "POLIZA"
+): MantenedorEstadoGarantia[] {
+  const nowIso = new Date().toISOString();
+  return DEFAULT_ESTADOS_GARANTIA_SEED.map((item, idx) => ({
+    id: `fallback-${tipoDocumento.toLowerCase()}-${idx + 1}`,
+    tipo_documento: tipoDocumento,
+    nombre: item.nombre,
+    orden: item.orden,
+    activo: true,
+    created_at: nowIso,
+  }));
+}
+
+function revalidateGarantiasEstadosPaths() {
+  revalidatePath("/configuracion/mandantes-companias");
+  revalidatePath("/gestion-garantias/boletas-garantias");
+  revalidatePath("/gestion-garantias/polizas-garantias");
+}
+
+export async function getEstadosGarantiasAction(params: {
+  tipoDocumento: "BOLETA" | "POLIZA";
+  onlyActive?: boolean;
+  searchQuery?: string;
+}): Promise<MantenedorEstadoGarantia[]> {
+  const { tipoDocumento, onlyActive = false, searchQuery } = params;
+  const q = searchQuery?.trim().toLowerCase();
+
+  if (isServerSupabaseConfigured()) {
+    try {
+      const supabase = await createServerSupabaseClient();
+      let query = supabase
+        .from("mantenedor_estados_garantias")
+        .select("*")
+        .eq("tipo_documento", tipoDocumento)
+        .order("orden", { ascending: true })
+        .order("nombre", { ascending: true });
+
+      if (onlyActive) {
+        query = query.eq("activo", true);
+      }
+
+      const { data, error } = await query;
+      if (!error && Array.isArray(data)) {
+        if (data.length === 0 && !q && !onlyActive) {
+          try {
+            const seedRows = DEFAULT_ESTADOS_GARANTIA_SEED.map((item) => ({
+              tipo_documento: tipoDocumento,
+              nombre: item.nombre,
+              orden: item.orden,
+              activo: true,
+            }));
+            const { data: seeded, error: seedErr } = await supabase
+              .from("mantenedor_estados_garantias")
+              .insert(seedRows)
+              .select("*")
+              .order("orden", { ascending: true })
+              .order("nombre", { ascending: true });
+            if (!seedErr && Array.isArray(seeded) && seeded.length > 0) {
+              return seeded as MantenedorEstadoGarantia[];
+            }
+          } catch {
+            // Si no es posible sembrar, continuar con fallback seguro
+          }
+        }
+
+        let rows = data as MantenedorEstadoGarantia[];
+        if (q) {
+          rows = rows.filter((r) => r.nombre.toLowerCase().includes(q));
+        }
+
+        if (rows.length > 0 || !onlyActive) {
+          return rows;
+        }
+      }
+    } catch {
+      // Fallback seguro si falla la consulta
+    }
+  }
+
+  let fallback = buildFallbackEstadosGarantia(tipoDocumento);
+  if (q) {
+    fallback = fallback.filter((r) => r.nombre.toLowerCase().includes(q));
+  }
+  return fallback;
+}
+
+export async function crearEstadoGarantiaAction(input: {
+  tipo_documento: "BOLETA" | "POLIZA";
+  nombre: string;
+  orden?: number;
+  activo?: boolean;
+}): Promise<{
+  success: boolean;
+  data?: MantenedorEstadoGarantia;
+  error?: string;
+}> {
+  try {
+    const auth = await assertIsAdmin();
+    if (!auth.authorized) {
+      return { success: false, error: auth.error || "Acceso denegado." };
+    }
+
+    const nombreLimpio = String(input.nombre || "").trim();
+    if (!nombreLimpio) {
+      return { success: false, error: "El nombre del estado es obligatorio." };
+    }
+
+    if (!isServerSupabaseConfigured()) {
+      return { success: false, error: "Supabase no está configurado." };
+    }
+
+    const ordenNum = Number.isFinite(Number(input.orden))
+      ? Math.max(0, Math.round(Number(input.orden)))
+      : 10;
+    const activoBool = input.activo !== undefined ? Boolean(input.activo) : true;
+
+    const supabase = await createServerSupabaseClient();
+    const { data, error } = await supabase
+      .from("mantenedor_estados_garantias")
+      .insert({
+        tipo_documento: input.tipo_documento,
+        nombre: nombreLimpio,
+        orden: ordenNum,
+        activo: activoBool,
+        updated_at: new Date().toISOString(),
+      })
+      .select("*")
+      .single();
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    revalidateGarantiasEstadosPaths();
+    return { success: true, data: data as MantenedorEstadoGarantia };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Error al crear el estado.",
+    };
+  }
+}
+
+export async function editarEstadoGarantiaAction(input: {
+  id: string;
+  nombre: string;
+  orden?: number;
+  activo?: boolean;
+}): Promise<{
+  success: boolean;
+  data?: MantenedorEstadoGarantia;
+  error?: string;
+}> {
+  try {
+    const auth = await assertIsAdmin();
+    if (!auth.authorized) {
+      return { success: false, error: auth.error || "Acceso denegado." };
+    }
+
+    const nombreLimpio = String(input.nombre || "").trim();
+    if (!nombreLimpio) {
+      return { success: false, error: "El nombre del estado es obligatorio." };
+    }
+
+    if (!input.id || input.id.startsWith("fallback-")) {
+      return { success: false, error: "ID de estado no válido." };
+    }
+
+    if (!isServerSupabaseConfigured()) {
+      return { success: false, error: "Supabase no está configurado." };
+    }
+
+    const ordenNum = Number.isFinite(Number(input.orden))
+      ? Math.max(0, Math.round(Number(input.orden)))
+      : 10;
+    const activoBool = input.activo !== undefined ? Boolean(input.activo) : true;
+
+    const supabase = await createServerSupabaseClient();
+    const { data, error } = await supabase
+      .from("mantenedor_estados_garantias")
+      .update({
+        nombre: nombreLimpio,
+        orden: ordenNum,
+        activo: activoBool,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", input.id)
+      .select("*")
+      .single();
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    revalidateGarantiasEstadosPaths();
+    return { success: true, data: data as MantenedorEstadoGarantia };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Error al editar el estado.",
+    };
+  }
+}
+
+export async function toggleEstadoGarantiaAction(input: {
+  id: string;
+  activo: boolean;
+}): Promise<{
+  success: boolean;
+  data?: MantenedorEstadoGarantia;
+  error?: string;
+}> {
+  try {
+    const auth = await assertIsAdmin();
+    if (!auth.authorized) {
+      return { success: false, error: auth.error || "Acceso denegado." };
+    }
+
+    if (!input.id || input.id.startsWith("fallback-")) {
+      return { success: false, error: "ID de estado no válido." };
+    }
+
+    if (!isServerSupabaseConfigured()) {
+      return { success: false, error: "Supabase no está configurado." };
+    }
+
+    const supabase = await createServerSupabaseClient();
+    const { data, error } = await supabase
+      .from("mantenedor_estados_garantias")
+      .update({
+        activo: Boolean(input.activo),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", input.id)
+      .select("*")
+      .single();
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    revalidateGarantiasEstadosPaths();
+    return { success: true, data: data as MantenedorEstadoGarantia };
+  } catch (err) {
+    return {
+      success: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error al cambiar vigencia del estado.",
+    };
+  }
+}
+
+export async function eliminarEstadoGarantiaAction(id: string): Promise<{
+  success: boolean;
+  error?: string;
+}> {
+  try {
+    const auth = await assertIsAdmin();
+    if (!auth.authorized) {
+      return { success: false, error: auth.error || "Acceso denegado." };
+    }
+
+    if (!id || id.startsWith("fallback-")) {
+      return { success: false, error: "ID de estado no válido." };
+    }
+
+    if (!isServerSupabaseConfigured()) {
+      return { success: false, error: "Supabase no está configurado." };
+    }
+
+    const supabase = await createServerSupabaseClient();
+    const { data: estadoRow } = await supabase
+      .from("mantenedor_estados_garantias")
+      .select("nombre, tipo_documento")
+      .eq("id", id)
+      .maybeSingle();
+
+    if (estadoRow?.nombre) {
+      const { data: inUse } = await supabase
+        .from("historial_renovaciones_garantias")
+        .select("id")
+        .eq("estado_gestion", estadoRow.nombre)
+        .limit(1);
+
+      if (inUse && inUse.length > 0) {
+        return {
+          success: false,
+          error: `No se puede eliminar "${estadoRow.nombre}" porque ya tiene registros en Bitácora. Puedes desactivarlo en su lugar.`,
+        };
+      }
+    }
+
+    const { error } = await supabase
+      .from("mantenedor_estados_garantias")
+      .delete()
+      .eq("id", id);
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    revalidateGarantiasEstadosPaths();
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Error al eliminar el estado.",
+    };
+  }
 }

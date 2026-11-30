@@ -7,6 +7,7 @@ import {
 import {
   getMandantesAction,
   getCompaniasAction,
+  getEstadosGarantiasAction,
 } from "@/actions/garantias-mantenedores.actions";
 import { getMantenedorOnAction } from "@/actions/mantenedor-on.actions";
 import { getBancosAction } from "@/actions/mantenedores.actions";
@@ -18,15 +19,23 @@ export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 export default async function PolizasGarantiasPage() {
-  const [session, { items, kpis }, mandantes, companias, catalogoOn, bancos] =
-    await Promise.all([
-      getServerUserSession(),
-      getPolizasGarantiasAction(),
-      getMandantesAction(),
-      getCompaniasAction(),
-      getMantenedorOnAction(undefined, "Activos"),
-      getBancosAction(undefined, true),
-    ]);
+  const [
+    session,
+    { items, kpis },
+    mandantes,
+    companias,
+    catalogoOn,
+    bancos,
+    estadosGestion,
+  ] = await Promise.all([
+    getServerUserSession(),
+    getPolizasGarantiasAction(),
+    getMandantesAction(),
+    getCompaniasAction(),
+    getMantenedorOnAction(undefined, "Activos"),
+    getBancosAction(undefined, true),
+    getEstadosGarantiasAction({ tipoDocumento: "POLIZA", onlyActive: true }),
+  ]);
 
   const { canManage } = getModuleAccess(session, ["garantias_polizas"]);
 
@@ -39,6 +48,7 @@ export default async function PolizasGarantiasPage() {
       companias={companias}
       catalogoOn={catalogoOn}
       bancos={bancos}
+      estadosGestion={estadosGestion}
       onFetchAction={getPolizasGarantiasAction}
       onUpsertAction={upsertPolizaGarantiaAction}
       onRenovarAction={renovarGarantiaAction}

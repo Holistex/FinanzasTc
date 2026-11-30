@@ -45,6 +45,7 @@ import {
   EstadoGestionGarantia,
   MantenedorON,
   MantenedorBanco,
+  MantenedorEstadoGarantia,
 } from "@/types/database.types";
 import {
   GarantiasFilterParams,
@@ -64,6 +65,8 @@ export const ESTADOS_GESTION_GARANTIA: EstadoGestionGarantia[] = [
   "En negociación con ejecutivos / banco",
   "Cotizando con nueva entidad",
   "Solicitud de devolución / finiquito",
+  "Se consulta a cliente / esperando respuesta",
+  "No se renovará",
   "Otra gestión",
 ];
 
@@ -95,6 +98,10 @@ function getGestionBadgeStyle(estado: string): string {
       return "bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100/80";
     case "Solicitud de devolución / finiquito":
       return "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100/80";
+    case "Se consulta a cliente / esperando respuesta":
+      return "bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100/80";
+    case "No se renovará":
+      return "bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200/80";
     default:
       return "bg-orange-50 text-[#E05A10] border-orange-200 hover:bg-orange-100/80";
   }
@@ -108,6 +115,7 @@ interface GarantiasModuleViewProps {
   companias: MantenedorCompania[];
   catalogoOn?: MantenedorON[];
   bancos?: MantenedorBanco[];
+  estadosGestion?: MantenedorEstadoGarantia[];
   onFetchAction: (
     filters: GarantiasFilterParams
   ) => Promise<{ items: GarantiaItemWithRelations[]; kpis: GarantiasKpiSummary }>;
@@ -150,6 +158,7 @@ export function GarantiasModuleView({
   companias,
   catalogoOn = [],
   bancos = [],
+  estadosGestion = [],
   onFetchAction,
   onUpsertAction,
   onRenovarAction,
@@ -160,6 +169,10 @@ export function GarantiasModuleView({
   const entityTitle = isBoleta ? "Boletas de Garantía" : "Pólizas de Garantía";
   const singleTitle = isBoleta ? "Boleta de Garantía" : "Póliza de Garantía";
   const emisorLabel = isBoleta ? "Banco Emisor" : "Compañía Aseguradora";
+  const estadosGestionDisponibles: string[] =
+    estadosGestion && estadosGestion.length > 0
+      ? estadosGestion.map((e) => e.nombre)
+      : ESTADOS_GESTION_GARANTIA;
 
   const queryClient = useQueryClient();
   const queryKey = isBoleta ? QUERY_KEYS.garantiasBoletas : QUERY_KEYS.garantiasPolizas;
@@ -1867,7 +1880,7 @@ export function GarantiasModuleView({
                         }
                         className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#E05A10]/20 focus:border-[#E05A10] bg-white font-semibold text-slate-800"
                       >
-                        {ESTADOS_GESTION_GARANTIA.map((est) => (
+                        {estadosGestionDisponibles.map((est) => (
                           <option key={est} value={est}>
                             {est}
                           </option>
