@@ -32,6 +32,8 @@ import {
   ClipboardList,
   User,
   FileDown,
+  Mail,
+  Send,
 } from "lucide-react";
 import {
   GarantiaItemWithRelations,
@@ -52,6 +54,11 @@ import {
   getGestionesGarantiaAction,
   registrarGestionGarantiaAction,
 } from "@/actions/garantias.actions";
+import {
+  obtenerConfigReportePolizasAction,
+  guardarConfigReportePolizasAction,
+  enviarReportePolizasAction,
+} from "@/actions/reportes-correo.actions";
 import { calculateEstadoGarantia } from "@/lib/garantias-utils";
 import { cn, formatDateCL, formatCLP, formatRutDisplay } from "@/lib/utils";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -131,6 +138,7 @@ interface GarantiasModuleViewProps {
     documentoId: string
   ) => Promise<HistorialRenovacionGarantia[]>;
   canManage?: boolean;
+  isAdmin?: boolean;
 }
 
 export function formatMonedaGarantia(monto: number, moneda: MonedaGarantia = "UF"): string {
@@ -164,6 +172,7 @@ export function GarantiasModuleView({
   onRenovarAction,
   onGetHistorialAction,
   canManage = true,
+  isAdmin = false,
 }: GarantiasModuleViewProps) {
   const isBoleta = tipo === "BOLETA";
   const entityTitle = isBoleta ? "Boletas de Garantía" : "Pólizas de Garantía";
@@ -214,6 +223,112 @@ export function GarantiasModuleView({
   const [editingItem, setEditingItem] = useState<GarantiaItemWithRelations | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Reporte Correo Modal State (solo Pólizas + ADMINISTRADOR)
+  const [isReporteCorreoOpen, setIsReporteCorreoOpen] = useState(false);
+  const [reporteLoadingConfig, setReporteLoadingConfig] = useState(false);
+  const [reporteSavingConfig, setReporteSavingConfig] = useState(false);
+  const [reporteSendingNow, setReporteSendingNow] = useState(false);
+  const [reporteActivo, setReporteActivo] = useState(false);
+  const [reporteDestinatarios, setReporteDestinatarios] = useState<string[]>([]);
+  const [reporteNuevoEmail, setReporteNuevoEmail] = useState("");
+  const [reporteUltimoEnvio, setReporteUltimoEnvio] = useState<string | null>(null);
+  const [reporteError, setReporteError] = useState<string | null>(null);
+  const [reporteFeedback, setReporteFeedback] = useState<string | null>(null);
+
+  const openReporteCorreoModal = async () => {
+    setIsReporteCorreoOpen(true);
+    setReporteError(null);
+    setReporteFeedback(null);
+    setReporteLoadingConfig(true);
+    try {
+      const res = await obtenerConfigReportePolizasAction();
+      if (!res.success || !res.data) {
+        setReporteError(res.error || "No se pudo cargar la configuración.");
+      } else {
+        setReporteActivo(res.data.activo);
+        setReporteDestinatarios(res.data.destinatarios);
+        setReporteUltimoEnvio(res.data.ultimo_envio);
+      }
+    } catch (err: any) {
+      setReporteError(err?.message || "Error cargando configuración.");
+    } finally {
+      setReporteLoadingConfig(false);
+    }
+  };
+
+  const handleAddReporteEmail = () => {
+    const clean = reporteNuevoEmail.trim().toLowerCase();
+    if (!clean) return;
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(clean)) {
+      setReporteError("Ingresa un correo electrónico válido.");
+      return;
+    }
+    setReporteError(null);
+    if (!reporteDestinatarios.includes(clean)) {
+      setReporteDestinatarios((prev) => [...prev, clean]);
+    }
+    setReporteNuevoEmail("");
+  };
+
+  const handleRemoveReporteEmail = (email: string) => {
+    setReporteDestinatarios((prev) => prev.filter((item) => item !== email));
+  };
+
+  const handleGuardarConfigReporte = async () => {
+    setReporteError(null);
+    setReporteFeedback(null);
+    setReporteSavingConfig(true);
+    try {
+      const res = await guardarConfigReportePolizasAction({
+        activo: reporteActivo,
+        destinatarios: reporteDestinatarios,
+      });
+      if (!res.success) {
+        setReporteError(res.error || "No se pudo guardar la configuración.");
+        return;
+      }
+      if (res.data) {
+        setReporteActivo(res.data.activo);
+        setReporteDestinatarios(res.data.destinatarios);
+        setReporteUltimoEnvio(res.data.ultimo_envio);
+      }
+      setReporteFeedback("Configuración guardada correctamente.");
+    } catch (err: any) {
+      setReporteError(err?.message || "Error al guardar la configuración.");
+    } finally {
+      setReporteSavingConfig(false);
+    }
+  };
+
+  const handleEnviarReporteAhora = async () => {
+    setReporteError(null);
+    setReporteFeedback(null);
+    if (reporteDestinatarios.length === 0) {
+      setReporteError("Agrega al menos un destinatario antes de enviar.");
+      return;
+    }
+    setReporteSendingNow(true);
+    try {
+      const res = await enviarReportePolizasAction(reporteDestinatarios);
+      if (!res.success) {
+        setReporteError(res.error || "No se pudo enviar el reporte.");
+        return;
+      }
+      if (res.ultimo_envio) {
+        setReporteUltimoEnvio(res.ultimo_envio);
+      }
+      const lista = (res.destinatarios || reporteDestinatarios).join(", ");
+      setReporteFeedback(
+        `Reporte enviado exitosamente (${res.totalPolizas ?? 0} pólizas) a: ${lista}`
+      );
+    } catch (err: any) {
+      setReporteError(err?.message || "Error al enviar el reporte.");
+    } finally {
+      setReporteSendingNow(false);
+    }
+  };
 
   // Form Fields
   const [formData, setFormData] = useState({
@@ -742,6 +857,16 @@ export function GarantiasModuleView({
             >
               <FileDown className="w-4 h-4 text-[#E05A10]" />
               Exportar PDF
+            </button>
+          )}
+          {!isBoleta && isAdmin && (
+            <button
+              type="button"
+              onClick={openReporteCorreoModal}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+            >
+              <Mail className="h-4 w-4 text-[#E05A10]" />
+              Reporte Correo
             </button>
           )}
           {canManage && (
@@ -2044,6 +2169,183 @@ export function GarantiasModuleView({
                 className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
               >
                 Cerrar Bitácora
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL REPORTE CORREO PÓLIZAS */}
+      {isReporteCorreoOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 animate-in fade-in duration-150">
+          <div className="w-[95vw] sm:w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white rounded-xl shadow-2xl border border-slate-200">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/60">
+              <div className="flex items-center gap-2.5">
+                <div className="h-8 w-8 rounded bg-orange-100 text-[#E05A10] flex items-center justify-center">
+                  <Mail className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Reporte Ejecutivo por Correo — Pólizas
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Envío tabular vía API Resend (manual y programación semanal)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsReporteCorreoOpen(false)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-md cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5">
+              {reporteLoadingConfig ? (
+                <div className="flex items-center justify-center py-8 gap-2 text-xs text-slate-500">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#E05A10]" />
+                  Cargando configuración...
+                </div>
+              ) : (
+                <>
+                  {reporteError && (
+                    <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                      {reporteError}
+                    </div>
+                  )}
+
+                  {reporteFeedback && (
+                    <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-start gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                      <span>{reporteFeedback}</span>
+                    </div>
+                  )}
+
+                  {/* Destinatarios */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Destinatarios del Reporte
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="email"
+                        placeholder="ej. finanzas@tensacon.cl"
+                        value={reporteNuevoEmail}
+                        onChange={(e) => setReporteNuevoEmail(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleAddReporteEmail();
+                          }
+                        }}
+                        className="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#E05A10]/20 focus:border-[#E05A10]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddReporteEmail}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Agregar
+                      </button>
+                    </div>
+
+                    <div className="mt-2.5 flex flex-wrap gap-1.5 min-h-[32px]">
+                      {reporteDestinatarios.length === 0 ? (
+                        <span className="text-[11px] text-slate-400 italic">
+                          No hay correos agregados todavía.
+                        </span>
+                      ) : (
+                        reporteDestinatarios.map((email) => (
+                          <span
+                            key={email}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-medium"
+                          >
+                            {email}
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveReporteEmail(email)}
+                              className="text-slate-400 hover:text-red-600 cursor-pointer"
+                              title="Quitar destinatario"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        ))
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Envío automático semanal */}
+                  <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-bold text-slate-800">
+                        Envío Automático Semanal
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Todos los Lunes a las 08:30 AM (hora Chile)
+                      </div>
+                    </div>
+                    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={reporteActivo}
+                        onChange={(e) => setReporteActivo(e.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300 text-[#E05A10] focus:ring-[#E05A10]"
+                      />
+                      <span className="text-xs font-semibold text-slate-700">
+                        {reporteActivo ? "Activo" : "Pausado"}
+                      </span>
+                    </label>
+                  </div>
+
+                  {/* Último envío */}
+                  <div className="flex items-center gap-2 text-xs text-slate-600 bg-white border border-slate-200 rounded-lg px-3.5 py-2.5">
+                    <Clock className="h-4 w-4 text-slate-400 shrink-0" />
+                    <span>
+                      Último envío registrado:{" "}
+                      <strong className="font-mono text-slate-800">
+                        {reporteUltimoEnvio
+                          ? formatDateTimeCL(reporteUltimoEnvio)
+                          : "Sin envíos registrados"}
+                      </strong>
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/60 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={handleGuardarConfigReporte}
+                disabled={
+                  reporteLoadingConfig || reporteSavingConfig || reporteSendingNow
+                }
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                {reporteSavingConfig && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                Guardar Configuración
+              </button>
+
+              <button
+                type="button"
+                onClick={handleEnviarReporteAhora}
+                disabled={
+                  reporteLoadingConfig || reporteSendingNow || reporteSavingConfig
+                }
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#E05A10] hover:bg-[#c94e0d] rounded-lg transition-colors disabled:opacity-50 shadow-sm cursor-pointer"
+              >
+                {reporteSendingNow ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" />
+                )}
+                {reporteSendingNow ? "Enviando..." : "Enviar Reporte Ahora"}
               </button>
             </div>
           </div>

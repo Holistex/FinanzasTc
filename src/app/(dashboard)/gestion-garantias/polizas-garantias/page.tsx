@@ -38,6 +38,8 @@ export default async function PolizasGarantiasPage() {
   ]);
 
   const { canManage } = getModuleAccess(session, ["garantias_polizas"]);
+  const isAdmin =
+    session?.perfil === "ADMINISTRADOR" || Boolean(session?.esAdmin);
 
   return (
     <GarantiasModuleView
@@ -54,6 +56,7 @@ export default async function PolizasGarantiasPage() {
       onRenovarAction={renovarGarantiaAction}
       onGetHistorialAction={getHistorialRenovacionesAction}
       canManage={canManage}
+      isAdmin={isAdmin}
     />
   );
 }
