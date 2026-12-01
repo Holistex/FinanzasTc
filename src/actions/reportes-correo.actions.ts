@@ -430,3 +430,266 @@ export async function enviarReportePolizasAction(
 ) {
   return enviarReporteConsolidadoGarantiasAction(destinatariosCustom, options);
 }
+
+export interface ConfigReporteCorreoRow {
+  id?: string;
+  modulo: string;
+  nombre_reporte?: string | null;
+  descripcion?: string | null;
+  frecuencia?: string | null;
+  hora_envio?: string | null;
+  activo: boolean;
+  destinatarios: string[];
+  ultimo_envio: string | null;
+  updated_at: string | null;
+}
+
+export async function listarReportesCorreoAction(): Promise<{
+  success: boolean;
+  data?: ConfigReporteCorreoRow[];
+  error?: string;
+}> {
+  try {
+    const authCheck = await assertIsAdmin();
+    if (!authCheck.authorized) {
+      return {
+        success: false,
+        error:
+          "Acceso denegado: Solo el perfil ADMINISTRADOR puede consultar reportes automáticos.",
+      };
+    }
+
+    if (!isServerSupabaseConfigured()) {
+      return {
+        success: false,
+        error: "Supabase no está configurado en el servidor.",
+      };
+    }
+
+    const supabase = await createServerSupabaseClient();
+    const { data, error } = await supabase
+      .from("configuracion_reportes_correo")
+      .select("*")
+      .order("modulo", { ascending: true });
+
+    if (error) {
+      return {
+        success: false,
+        error: `Error consultando reportes automáticos: ${error.message}`,
+      };
+    }
+
+    const rows: ConfigReporteCorreoRow[] = (data || []).map((row: any) => ({
+      id: row.id ? String(row.id) : undefined,
+      modulo: String(row.modulo || ""),
+      nombre_reporte: row.nombre_reporte ? String(row.nombre_reporte) : null,
+      descripcion: row.descripcion ? String(row.descripcion) : null,
+      frecuencia: row.frecuencia ? String(row.frecuencia) : null,
+      hora_envio: row.hora_envio ? String(row.hora_envio) : null,
+      activo: Boolean(row.activo),
+      destinatarios: normalizeEmails(row.destinatarios),
+      ultimo_envio: row.ultimo_envio ? String(row.ultimo_envio) : null,
+      updated_at: row.updated_at ? String(row.updated_at) : null,
+    }));
+
+    const hasConsolidado = rows.some(
+      (r) => r.modulo === MODULO_CONSOLIDADO
+    );
+    if (!hasConsolidado) {
+      const legacy = rows.find((r) => r.modulo === MODULO_LEGACY);
+      rows.unshift({
+        modulo: MODULO_CONSOLIDADO,
+        nombre_reporte:
+          "Reporte Consolidado Garantías Por Vencer (Pólizas y Boletas)",
+        descripcion:
+          "Detalle tabular de pólizas y boletas con vencimiento entre 1 y 30 días.",
+        frecuencia: legacy?.frecuencia || "LUNES_A_VIERNES",
+        hora_envio: legacy?.hora_envio || "08:30",
+        activo: legacy?.activo ?? false,
+        destinatarios: legacy?.destinatarios || [],
+        ultimo_envio: legacy?.ultimo_envio || null,
+        updated_at: legacy?.updated_at || null,
+      });
+    }
+
+    return { success: true, data: rows };
+  } catch (err: any) {
+    return {
+      success: false,
+      error:
+        err?.message || "Error inesperado al listar los reportes automáticos.",
+    };
+  }
+}
+
+export async function toggleReporteCorreoAction(
+  modulo: string,
+  activo: boolean
+): Promise<{
+  success: boolean;
+  error?: string;
+}> {
+  try {
+    const authCheck = await assertIsAdmin();
+    if (!authCheck.authorized) {
+      return {
+        success: false,
+        error:
+          "Acceso denegado: Solo el perfil ADMINISTRADOR puede modificar reportes automáticos.",
+      };
+    }
+
+    if (!isServerSupabaseConfigured()) {
+      return {
+        success: false,
+        error: "Supabase no está configurado en el servidor.",
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const supabase = await createServerSupabaseClient();
+    const { data: existing, error: fetchErr } = await supabase
+      .from("configuracion_reportes_correo")
+      .select("id")
+      .eq("modulo", modulo)
+      .maybeSingle();
+
+    if (fetchErr) {
+      return {
+        success: false,
+        error: `Error verificando reporte: ${fetchErr.message}`,
+      };
+    }
+
+    if (existing?.id) {
+      const { error: updateErr } = await supabase
+        .from("configuracion_reportes_correo")
+        .update({ activo: Boolean(activo), updated_at: nowIso })
+        .eq("id", existing.id);
+
+      if (updateErr) {
+        return {
+          success: false,
+          error: `Error actualizando estado: ${updateErr.message}`,
+        };
+      }
+    } else {
+      const { error: insertErr } = await supabase
+        .from("configuracion_reportes_correo")
+        .insert({
+          modulo,
+          activo: Boolean(activo),
+          destinatarios: [],
+          frecuencia: "LUNES_A_VIERNES",
+          updated_at: nowIso,
+        });
+
+      if (insertErr) {
+        return {
+          success: false,
+          error: `Error creando configuración: ${insertErr.message}`,
+        };
+      }
+    }
+
+    revalidatePath("/configuracion/eventos");
+    revalidatePath("/gestion-garantias/polizas-garantias");
+    revalidatePath("/gestion-garantias/boletas-garantias");
+
+    return { success: true };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || "Error inesperado al cambiar estado del reporte.",
+    };
+  }
+}
+
+export async function guardarDestinatariosReporteCorreoAction(
+  modulo: string,
+  destinatarios: string[]
+): Promise<{
+  success: boolean;
+  destinatarios?: string[];
+  error?: string;
+}> {
+  try {
+    const authCheck = await assertIsAdmin();
+    if (!authCheck.authorized) {
+      return {
+        success: false,
+        error:
+          "Acceso denegado: Solo el perfil ADMINISTRADOR puede editar destinatarios.",
+      };
+    }
+
+    if (!isServerSupabaseConfigured()) {
+      return {
+        success: false,
+        error: "Supabase no está configurado en el servidor.",
+      };
+    }
+
+    const destinatariosLimpios = normalizeEmails(destinatarios);
+    const nowIso = new Date().toISOString();
+    const supabase = await createServerSupabaseClient();
+
+    const { data: existing, error: fetchErr } = await supabase
+      .from("configuracion_reportes_correo")
+      .select("id")
+      .eq("modulo", modulo)
+      .maybeSingle();
+
+    if (fetchErr) {
+      return {
+        success: false,
+        error: `Error verificando reporte: ${fetchErr.message}`,
+      };
+    }
+
+    if (existing?.id) {
+      const { error: updateErr } = await supabase
+        .from("configuracion_reportes_correo")
+        .update({
+          destinatarios: destinatariosLimpios,
+          updated_at: nowIso,
+        })
+        .eq("id", existing.id);
+
+      if (updateErr) {
+        return {
+          success: false,
+          error: `Error actualizando destinatarios: ${updateErr.message}`,
+        };
+      }
+    } else {
+      const { error: insertErr } = await supabase
+        .from("configuracion_reportes_correo")
+        .insert({
+          modulo,
+          activo: false,
+          destinatarios: destinatariosLimpios,
+          frecuencia: "LUNES_A_VIERNES",
+          updated_at: nowIso,
+        });
+
+      if (insertErr) {
+        return {
+          success: false,
+          error: `Error guardando destinatarios: ${insertErr.message}`,
+        };
+      }
+    }
+
+    revalidatePath("/configuracion/eventos");
+    revalidatePath("/gestion-garantias/polizas-garantias");
+    revalidatePath("/gestion-garantias/boletas-garantias");
+
+    return { success: true, destinatarios: destinatariosLimpios };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || "Error inesperado al guardar destinatarios.",
+    };
+  }
+}

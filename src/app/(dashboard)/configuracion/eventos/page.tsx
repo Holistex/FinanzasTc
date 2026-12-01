@@ -2,6 +2,7 @@ import React from "react";
 import { ShieldAlert } from "lucide-react";
 import { getEventosPlataformaAction } from "@/actions/eventos.actions";
 import { getPerfilesAction } from "@/actions/configuracion.actions";
+import { listarReportesCorreoAction } from "@/actions/reportes-correo.actions";
 import { getServerUserSession } from "@/lib/auth/session";
 import { EventosClient } from "./_components/eventos-client";
 
@@ -27,10 +28,17 @@ export default async function EventosConfiguracionPage() {
     );
   }
 
-  const [eventos, perfiles] = await Promise.all([
+  const [eventos, perfiles, reportesRes] = await Promise.all([
     getEventosPlataformaAction(),
     getPerfilesAction(),
+    listarReportesCorreoAction(),
   ]);
 
-  return <EventosClient initialEventos={eventos} perfiles={perfiles} />;
+  return (
+    <EventosClient
+      initialEventos={eventos}
+      perfiles={perfiles}
+      initialReportesCorreo={reportesRes.data || []}
+    />
+  );
 }
