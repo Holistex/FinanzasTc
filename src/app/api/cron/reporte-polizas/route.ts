@@ -55,7 +55,7 @@ export async function GET(request: NextRequest) {
 
     const sendRes = await enviarReporteConsolidadoGarantiasAction(
       configRes.data.destinatarios,
-      { skipIfEmpty: true }
+      { skipIfEmpty: true, isCron: true }
     );
 
     if (!sendRes.success) {

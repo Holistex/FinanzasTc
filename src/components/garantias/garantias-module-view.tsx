@@ -237,6 +237,7 @@ export function GarantiasModuleView({
   const [reporteFeedback, setReporteFeedback] = useState<string | null>(null);
 
   const openReporteCorreoModal = async () => {
+    if (!isAdmin) return;
     setIsReporteCorreoOpen(true);
     setReporteError(null);
     setReporteFeedback(null);
@@ -2178,7 +2179,7 @@ export function GarantiasModuleView({
       )}
 
       {/* MODAL REPORTE CORREO PÓLIZAS */}
-      {isReporteCorreoOpen && (
+      {isAdmin && isReporteCorreoOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 animate-in fade-in duration-150">
           <div className="w-[95vw] sm:w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white rounded-xl shadow-2xl border border-slate-200">
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/60">
@@ -2280,14 +2281,14 @@ export function GarantiasModuleView({
                     </div>
                   </div>
 
-                  {/* Envío automático semanal */}
+                  {/* Envío automático Lunes a Viernes */}
                   <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
                     <div>
                       <div className="text-xs font-bold text-slate-800">
-                        Envío Automático Semanal
+                        Envío Automático (Lunes a Viernes)
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        Todos los Lunes a las 08:30 AM (hora Chile)
+                        De Lunes a Viernes a las 08:30 AM (hora Chile)
                       </div>
                     </div>
                     <label className="inline-flex items-center gap-2 cursor-pointer select-none">

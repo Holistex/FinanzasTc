@@ -149,7 +149,11 @@ export async function guardarConfigReporteGarantiasAction(input: {
   try {
     const authCheck = await assertIsAdmin();
     if (!authCheck.authorized) {
-      return { success: false, error: authCheck.error };
+      return {
+        success: false,
+        error:
+          "Acceso denegado: Solo el perfil ADMINISTRADOR puede gestionar o enviar reportes por correo.",
+      };
     }
 
     if (!isServerSupabaseConfigured()) {
@@ -182,6 +186,7 @@ export async function guardarConfigReporteGarantiasAction(input: {
         .update({
           activo: Boolean(input.activo),
           destinatarios: destinatariosLimpios,
+          frecuencia: "LUNES_A_VIERNES",
           updated_at: nowIso,
         })
         .eq("id", existing.id);
@@ -199,6 +204,7 @@ export async function guardarConfigReporteGarantiasAction(input: {
           modulo: MODULO_CONSOLIDADO,
           activo: Boolean(input.activo),
           destinatarios: destinatariosLimpios,
+          frecuencia: "LUNES_A_VIERNES",
           updated_at: nowIso,
         });
 
@@ -240,7 +246,7 @@ export async function guardarConfigReportePolizasAction(input: {
 
 export async function enviarReporteConsolidadoGarantiasAction(
   destinatariosCustom?: string[],
-  options?: { skipIfEmpty?: boolean }
+  options?: { skipIfEmpty?: boolean; isCron?: boolean }
 ): Promise<{
   success: boolean;
   skipped?: boolean;
@@ -252,6 +258,17 @@ export async function enviarReporteConsolidadoGarantiasAction(
   error?: string;
 }> {
   try {
+    if (!options?.isCron) {
+      const authCheck = await assertIsAdmin();
+      if (!authCheck.authorized) {
+        return {
+          success: false,
+          error:
+            "Acceso denegado: Solo el perfil ADMINISTRADOR puede gestionar o enviar reportes por correo.",
+        };
+      }
+    }
+
     const resendApiKey = (process.env.RESEND_API_KEY || "").trim();
     if (!resendApiKey) {
       return {
@@ -422,7 +439,7 @@ export async function enviarReporteConsolidadoGarantiasAction(
 
 export async function enviarReportePolizasAction(
   destinatariosCustom?: string[],
-  options?: { skipIfEmpty?: boolean }
+  options?: { skipIfEmpty?: boolean; isCron?: boolean }
 ) {
   return enviarReporteConsolidadoGarantiasAction(destinatariosCustom, options);
 }
