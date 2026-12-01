@@ -34,6 +34,7 @@ import {
 } from "@/actions/eventos.actions";
 import {
   ConfigReporteCorreoRow,
+  enviarReporteComprasPendientesAction,
   enviarReporteConsolidadoGarantiasAction,
   guardarDestinatariosReporteCorreoAction,
   toggleReporteCorreoAction,
@@ -163,6 +164,11 @@ function getReporteMetadata(row: ConfigReporteCorreoRow): {
   descripcion: string;
   programacion: string;
 } {
+  const progLabel =
+    row.frecuencia === "SEMANAL_LUNES"
+      ? "Semanal Lunes · 08:30 AM (Chile)"
+      : "Lunes a Viernes · 08:30 AM (Chile)";
+
   if (row.modulo === "GARANTIAS_CONSOLIDADO") {
     return {
       titulo:
@@ -171,7 +177,17 @@ function getReporteMetadata(row: ConfigReporteCorreoRow): {
       descripcion:
         row.descripcion ||
         "Detalle tabular de pólizas y boletas con vencimiento entre 1 y 30 días.",
-      programacion: "Lunes a Viernes · 08:30 AM (Chile)",
+      programacion: progLabel,
+    };
+  }
+  if (row.modulo === "FACTURAS_COMPRAS_PENDIENTES") {
+    return {
+      titulo:
+        row.nombre_reporte || "Reporte Facturas de Compras Pendientes",
+      descripcion:
+        row.descripcion ||
+        "Detalle de facturas vencidas, próximas a vencer y resumen de deuda por proveedor.",
+      programacion: progLabel,
     };
   }
   if (row.modulo === "POLIZAS_GARANTIA") {
@@ -180,13 +196,13 @@ function getReporteMetadata(row: ConfigReporteCorreoRow): {
       descripcion:
         row.descripcion ||
         "Configuración histórica migrada al reporte consolidado de garantías.",
-      programacion: "Lunes a Viernes · 08:30 AM (Chile)",
+      programacion: progLabel,
     };
   }
   return {
     titulo: row.nombre_reporte || row.modulo,
     descripcion: row.descripcion || "Reporte automático programado.",
-    programacion: row.frecuencia || "Programado",
+    programacion: progLabel,
   };
 }
 
@@ -211,6 +227,9 @@ export function EventosClient({
   const [editingReporte, setEditingReporte] =
     useState<ConfigReporteCorreoRow | null>(null);
   const [editDestinatarios, setEditDestinatarios] = useState<string[]>([]);
+  const [editFrecuencia, setEditFrecuencia] = useState<
+    "LUNES_A_VIERNES" | "SEMANAL_LUNES"
+  >("LUNES_A_VIERNES");
   const [nuevoEmailInput, setNuevoEmailInput] = useState("");
   const [destinatariosError, setDestinatariosError] = useState<string | null>(
     null
@@ -251,6 +270,9 @@ export function EventosClient({
   const openEditarDestinatarios = (row: ConfigReporteCorreoRow) => {
     setEditingReporte(row);
     setEditDestinatarios([...row.destinatarios]);
+    setEditFrecuencia(
+      row.frecuencia === "SEMANAL_LUNES" ? "SEMANAL_LUNES" : "LUNES_A_VIERNES"
+    );
     setNuevoEmailInput("");
     setDestinatariosError(null);
   };
@@ -282,7 +304,8 @@ export function EventosClient({
     try {
       const res = await guardarDestinatariosReporteCorreoAction(
         editingReporte.modulo,
-        editDestinatarios
+        editDestinatarios,
+        editFrecuencia
       );
       if (!res.success) {
         setDestinatariosError(
@@ -291,19 +314,21 @@ export function EventosClient({
         return;
       }
       const saved = res.destinatarios || editDestinatarios;
+      const savedFreq = res.frecuencia || editFrecuencia;
       setReportesCorreo((prev) =>
         prev.map((r) =>
           r.modulo === editingReporte.modulo
             ? {
                 ...r,
                 destinatarios: saved,
+                frecuencia: savedFreq,
                 updated_at: new Date().toISOString(),
               }
             : r
         )
       );
       setEditingReporte(null);
-      setActionMsg("Destinatarios actualizados correctamente.");
+      setActionMsg("Destinatarios y programación actualizados correctamente.");
     } finally {
       setSavingDestinatarios(false);
     }
@@ -318,24 +343,45 @@ export function EventosClient({
     }
     setSendingModulo(row.modulo);
     try {
-      const res = await enviarReporteConsolidadoGarantiasAction(
-        row.destinatarios
-      );
-      if (!res.success) {
-        setActionMsg(res.error || "Error al enviar el reporte.");
-        return;
+      if (row.modulo === "FACTURAS_COMPRAS_PENDIENTES") {
+        const res = await enviarReporteComprasPendientesAction(
+          row.destinatarios
+        );
+        if (!res.success) {
+          setActionMsg(res.error || "Error al enviar el reporte.");
+          return;
+        }
+        const nowIso = res.ultimo_envio || new Date().toISOString();
+        setReportesCorreo((prev) =>
+          prev.map((r) =>
+            r.modulo === row.modulo ? { ...r, ultimo_envio: nowIso } : r
+          )
+        );
+        setActionMsg(
+          `Reporte de Compras Pendientes enviado (${
+            res.totalDocumentos ?? 0
+          } documentos) a ${row.destinatarios.join(", ")}.`
+        );
+      } else {
+        const res = await enviarReporteConsolidadoGarantiasAction(
+          row.destinatarios
+        );
+        if (!res.success) {
+          setActionMsg(res.error || "Error al enviar el reporte.");
+          return;
+        }
+        const nowIso = res.ultimo_envio || new Date().toISOString();
+        setReportesCorreo((prev) =>
+          prev.map((r) =>
+            r.modulo === row.modulo ? { ...r, ultimo_envio: nowIso } : r
+          )
+        );
+        setActionMsg(
+          `Reporte enviado (${res.totalPolizas ?? 0} pólizas y ${
+            res.totalBoletas ?? 0
+          } boletas por vencer) a ${row.destinatarios.join(", ")}.`
+        );
       }
-      const nowIso = res.ultimo_envio || new Date().toISOString();
-      setReportesCorreo((prev) =>
-        prev.map((r) =>
-          r.modulo === row.modulo ? { ...r, ultimo_envio: nowIso } : r
-        )
-      );
-      setActionMsg(
-        `Reporte enviado (${res.totalPolizas ?? 0} pólizas y ${
-          res.totalBoletas ?? 0
-        } boletas por vencer) a ${row.destinatarios.join(", ")}.`
-      );
     } finally {
       setSendingModulo(null);
     }
@@ -795,7 +841,8 @@ export function EventosClient({
                       const isToggling = togglingModulo === row.modulo;
                       const isConsolidado =
                         row.modulo === "GARANTIAS_CONSOLIDADO" ||
-                        row.modulo === "POLIZAS_GARANTIA";
+                        row.modulo === "POLIZAS_GARANTIA" ||
+                        row.modulo === "FACTURAS_COMPRAS_PENDIENTES";
 
                       return (
                         <tr
@@ -998,6 +1045,28 @@ export function EventosClient({
                     ))
                   )}
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Frecuencia de envío automático
+                </label>
+                <select
+                  value={editFrecuencia}
+                  onChange={(e) =>
+                    setEditFrecuencia(
+                      e.target.value as "LUNES_A_VIERNES" | "SEMANAL_LUNES"
+                    )
+                  }
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#E05A10]/20 focus:border-[#E05A10] bg-white font-semibold text-slate-700"
+                >
+                  <option value="LUNES_A_VIERNES">
+                    Lunes a Viernes · 08:30 AM (Chile)
+                  </option>
+                  <option value="SEMANAL_LUNES">
+                    Semanal Lunes · 08:30 AM (Chile)
+                  </option>
+                </select>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">

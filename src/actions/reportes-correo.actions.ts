@@ -16,9 +16,15 @@ import {
   filtrarGarantiasPorVencer,
   generarHtmlReporteConsolidadoGarantias,
 } from "@/lib/emailReporteGarantias";
+import { getFacturasComprasAction } from "@/actions/facturas-compras.actions";
+import {
+  filtrarFacturasComprasPendientes,
+  generarHtmlReporteComprasPendientes,
+} from "@/lib/emailReporteCompras";
 
 const MODULO_CONSOLIDADO = "GARANTIAS_CONSOLIDADO";
 const MODULO_LEGACY = "POLIZAS_GARANTIA";
+const MODULO_COMPRAS = "FACTURAS_COMPRAS_PENDIENTES";
 
 export interface ConfigReporteCorreo {
   modulo: string;
@@ -512,6 +518,22 @@ export async function listarReportesCorreoAction(): Promise<{
       });
     }
 
+    const hasCompras = rows.some((r) => r.modulo === MODULO_COMPRAS);
+    if (!hasCompras) {
+      rows.push({
+        modulo: MODULO_COMPRAS,
+        nombre_reporte: "Reporte Facturas de Compras Pendientes",
+        descripcion:
+          "Detalle de facturas vencidas, próximas a vencer y resumen de deuda por proveedor.",
+        frecuencia: "LUNES_A_VIERNES",
+        hora_envio: "08:30",
+        activo: false,
+        destinatarios: [],
+        ultimo_envio: null,
+        updated_at: null,
+      });
+    }
+
     return { success: true, data: rows };
   } catch (err: any) {
     return {
@@ -607,10 +629,12 @@ export async function toggleReporteCorreoAction(
 
 export async function guardarDestinatariosReporteCorreoAction(
   modulo: string,
-  destinatarios: string[]
+  destinatarios: string[],
+  frecuencia?: string
 ): Promise<{
   success: boolean;
   destinatarios?: string[];
+  frecuencia?: string;
   error?: string;
 }> {
   try {
@@ -631,6 +655,8 @@ export async function guardarDestinatariosReporteCorreoAction(
     }
 
     const destinatariosLimpios = normalizeEmails(destinatarios);
+    const frecuenciaLimpia =
+      frecuencia === "SEMANAL_LUNES" ? "SEMANAL_LUNES" : "LUNES_A_VIERNES";
     const nowIso = new Date().toISOString();
     const supabase = await createServerSupabaseClient();
 
@@ -648,12 +674,17 @@ export async function guardarDestinatariosReporteCorreoAction(
     }
 
     if (existing?.id) {
+      const updatePayload: Record<string, unknown> = {
+        destinatarios: destinatariosLimpios,
+        updated_at: nowIso,
+      };
+      if (frecuencia) {
+        updatePayload.frecuencia = frecuenciaLimpia;
+      }
+
       const { error: updateErr } = await supabase
         .from("configuracion_reportes_correo")
-        .update({
-          destinatarios: destinatariosLimpios,
-          updated_at: nowIso,
-        })
+        .update(updatePayload)
         .eq("id", existing.id);
 
       if (updateErr) {
@@ -669,7 +700,7 @@ export async function guardarDestinatariosReporteCorreoAction(
           modulo,
           activo: false,
           destinatarios: destinatariosLimpios,
-          frecuencia: "LUNES_A_VIERNES",
+          frecuencia: frecuenciaLimpia,
           updated_at: nowIso,
         });
 
@@ -684,12 +715,341 @@ export async function guardarDestinatariosReporteCorreoAction(
     revalidatePath("/configuracion/eventos");
     revalidatePath("/gestion-garantias/polizas-garantias");
     revalidatePath("/gestion-garantias/boletas-garantias");
+    revalidatePath("/compras-tensacon/facturas-compras");
 
-    return { success: true, destinatarios: destinatariosLimpios };
+    return {
+      success: true,
+      destinatarios: destinatariosLimpios,
+      frecuencia: frecuenciaLimpia,
+    };
   } catch (err: any) {
     return {
       success: false,
       error: err?.message || "Error inesperado al guardar destinatarios.",
+    };
+  }
+}
+
+export async function obtenerConfigReporteComprasAction(): Promise<{
+  success: boolean;
+  data?: ConfigReporteCorreo & { frecuencia?: string };
+  error?: string;
+}> {
+  try {
+    if (!isServerSupabaseConfigured()) {
+      return {
+        success: false,
+        error: "Supabase no está configurado en el servidor.",
+      };
+    }
+
+    const supabase = await createServerSupabaseClient();
+    const { data, error } = await supabase
+      .from("configuracion_reportes_correo")
+      .select("*")
+      .eq("modulo", MODULO_COMPRAS)
+      .maybeSingle();
+
+    if (error) {
+      return {
+        success: false,
+        error: `Error consultando configuración: ${error.message}`,
+      };
+    }
+
+    if (!data) {
+      return {
+        success: true,
+        data: {
+          modulo: MODULO_COMPRAS,
+          activo: false,
+          destinatarios: [],
+          frecuencia: "LUNES_A_VIERNES",
+          ultimo_envio: null,
+          updated_at: null,
+        },
+      };
+    }
+
+    return {
+      success: true,
+      data: {
+        modulo: MODULO_COMPRAS,
+        activo: Boolean(data.activo),
+        destinatarios: normalizeEmails(data.destinatarios),
+        frecuencia: data.frecuencia
+          ? String(data.frecuencia)
+          : "LUNES_A_VIERNES",
+        ultimo_envio: data.ultimo_envio ? String(data.ultimo_envio) : null,
+        updated_at: data.updated_at ? String(data.updated_at) : null,
+      },
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || "Error inesperado al obtener configuración.",
+    };
+  }
+}
+
+export async function guardarConfigReporteComprasAction(input: {
+  activo: boolean;
+  destinatarios: string[];
+  frecuencia?: string;
+}): Promise<{
+  success: boolean;
+  data?: ConfigReporteCorreo & { frecuencia?: string };
+  error?: string;
+}> {
+  try {
+    const authCheck = await assertIsAdmin();
+    if (!authCheck.authorized) {
+      return {
+        success: false,
+        error:
+          "Acceso denegado: Solo el perfil ADMINISTRADOR puede gestionar o enviar reportes por correo.",
+      };
+    }
+
+    if (!isServerSupabaseConfigured()) {
+      return {
+        success: false,
+        error: "Supabase no está configurado en el servidor.",
+      };
+    }
+
+    const destinatariosLimpios = normalizeEmails(input.destinatarios);
+    const frecuenciaLimpia =
+      input.frecuencia === "SEMANAL_LUNES"
+        ? "SEMANAL_LUNES"
+        : "LUNES_A_VIERNES";
+    const nowIso = new Date().toISOString();
+    const supabase = await createServerSupabaseClient();
+
+    const { data: existing, error: fetchErr } = await supabase
+      .from("configuracion_reportes_correo")
+      .select("id, ultimo_envio")
+      .eq("modulo", MODULO_COMPRAS)
+      .maybeSingle();
+
+    if (fetchErr) {
+      return {
+        success: false,
+        error: `Error verificando configuración existente: ${fetchErr.message}`,
+      };
+    }
+
+    const payload = {
+      activo: Boolean(input.activo),
+      destinatarios: destinatariosLimpios,
+      frecuencia: frecuenciaLimpia,
+      nombre_reporte: "Reporte Facturas de Compras Pendientes",
+      descripcion:
+        "Detalle de facturas vencidas, próximas a vencer y resumen de deuda por proveedor.",
+      updated_at: nowIso,
+    };
+
+    if (existing?.id) {
+      const { error: updateErr } = await supabase
+        .from("configuracion_reportes_correo")
+        .update(payload)
+        .eq("id", existing.id);
+
+      if (updateErr) {
+        return {
+          success: false,
+          error: `Error actualizando configuración: ${updateErr.message}`,
+        };
+      }
+    } else {
+      const { error: insertErr } = await supabase
+        .from("configuracion_reportes_correo")
+        .insert({
+          modulo: MODULO_COMPRAS,
+          ...payload,
+        });
+
+      if (insertErr) {
+        return {
+          success: false,
+          error: `Error guardando configuración: ${insertErr.message}`,
+        };
+      }
+    }
+
+    revalidatePath("/configuracion/eventos");
+    revalidatePath("/compras-tensacon/facturas-compras");
+
+    return {
+      success: true,
+      data: {
+        modulo: MODULO_COMPRAS,
+        activo: Boolean(input.activo),
+        destinatarios: destinatariosLimpios,
+        frecuencia: frecuenciaLimpia,
+        ultimo_envio: existing?.ultimo_envio
+          ? String(existing.ultimo_envio)
+          : null,
+        updated_at: nowIso,
+      },
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || "Error inesperado al guardar configuración.",
+    };
+  }
+}
+
+export async function enviarReporteComprasPendientesAction(
+  destinatariosCustom?: string[],
+  options?: { skipIfEmpty?: boolean; isCron?: boolean }
+): Promise<{
+  success: boolean;
+  skipped?: boolean;
+  reason?: string;
+  destinatarios?: string[];
+  totalDocumentos?: number;
+  ultimo_envio?: string;
+  error?: string;
+}> {
+  try {
+    if (!options?.isCron) {
+      const authCheck = await assertIsAdmin();
+      if (!authCheck.authorized) {
+        return {
+          success: false,
+          error:
+            "Acceso denegado: Solo el perfil ADMINISTRADOR puede gestionar o enviar reportes por correo.",
+        };
+      }
+    }
+
+    const gmailUser = (process.env.GMAIL_SMTP_USER || "").trim();
+    const gmailPass = (process.env.GMAIL_SMTP_PASS || "").trim();
+    if (!gmailUser || !gmailPass) {
+      return {
+        success: false,
+        error:
+          "Falta configurar GMAIL_SMTP_USER o GMAIL_SMTP_PASS en el servidor.",
+      };
+    }
+
+    let destinatarios = normalizeEmails(destinatariosCustom);
+
+    if (destinatarios.length === 0) {
+      const configRes = await obtenerConfigReporteComprasAction();
+      if (!configRes.success) {
+        return { success: false, error: configRes.error };
+      }
+      destinatarios = configRes.data?.destinatarios || [];
+    }
+
+    if (destinatarios.length === 0) {
+      return {
+        success: false,
+        error: "Debe configurar al menos un correo destinatario válido.",
+      };
+    }
+
+    const { data: allCompras } = await getFacturasComprasAction();
+    const ahora = new Date();
+    const facturasPendientes = filtrarFacturasComprasPendientes(
+      allCompras || [],
+      ahora
+    );
+
+    if (options?.skipIfEmpty && facturasPendientes.length === 0) {
+      return {
+        success: true,
+        skipped: true,
+        totalDocumentos: 0,
+        reason: "No existen facturas de compras pendientes con saldo.",
+      };
+    }
+
+    const totalSaldoCLP = Math.round(
+      facturasPendientes.reduce((acc, f) => acc + f.saldo_pendiente, 0)
+    ).toLocaleString("es-CL");
+
+    const html = generarHtmlReporteComprasPendientes({
+      facturasPendientes,
+      fechaReporte: ahora,
+    });
+
+    const fechaTitulo = new Intl.DateTimeFormat("es-CL", {
+      timeZone: "America/Santiago",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+    }).format(ahora);
+
+    const transporter = nodemailer.createTransport({
+      host: "smtp.gmail.com",
+      port: 465,
+      secure: true,
+      auth: {
+        user: gmailUser,
+        pass: gmailPass,
+      },
+    });
+
+    await transporter.sendMail({
+      from: `"Finanzas Core Tensacon" <${gmailUser}>`,
+      to: destinatarios.join(", "),
+      subject: `[TENSACON] Reporte Facturas de Compras Pendientes — ${facturasPendientes.length} Documentos ($ ${totalSaldoCLP}) | ${fechaTitulo}`,
+      html,
+    });
+
+    const ultimoEnvioIso = ahora.toISOString();
+
+    if (isServerSupabaseConfigured()) {
+      const supabase = await createServerSupabaseClient();
+      const { data: existing } = await supabase
+        .from("configuracion_reportes_correo")
+        .select("id")
+        .eq("modulo", MODULO_COMPRAS)
+        .maybeSingle();
+
+      const metadata = {
+        nombre_reporte: "Reporte Facturas de Compras Pendientes",
+        descripcion:
+          "Detalle de facturas vencidas, próximas a vencer y resumen de deuda por proveedor.",
+        ultimo_envio: ultimoEnvioIso,
+        updated_at: ultimoEnvioIso,
+      };
+
+      if (existing?.id) {
+        await supabase
+          .from("configuracion_reportes_correo")
+          .update(metadata)
+          .eq("id", existing.id);
+      } else {
+        await supabase.from("configuracion_reportes_correo").insert({
+          modulo: MODULO_COMPRAS,
+          activo: false,
+          destinatarios,
+          frecuencia: "LUNES_A_VIERNES",
+          ...metadata,
+        });
+      }
+    }
+
+    revalidatePath("/configuracion/eventos");
+    revalidatePath("/compras-tensacon/facturas-compras");
+
+    return {
+      success: true,
+      destinatarios,
+      totalDocumentos: facturasPendientes.length,
+      ultimo_envio: ultimoEnvioIso,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error:
+        err?.message ||
+        "Error inesperado al enviar el reporte de facturas de compras.",
     };
   }
 }
