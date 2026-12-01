@@ -824,7 +824,7 @@ export function GarantiasModuleView({
   const statusPreview = useMemo(() => {
     const targetDate = formData.nueva_fecha_vencimiento || formData.fecha_vencimiento;
     if (!targetDate) return null;
-    return calculateEstadoGarantia(targetDate, isBoleta ? 15 : 30);
+    return calculateEstadoGarantia(targetDate, 30);
   }, [formData.fecha_vencimiento, formData.nueva_fecha_vencimiento, isBoleta]);
 
   return (
@@ -923,7 +923,7 @@ export function GarantiasModuleView({
         {/* Vigentes */}
         <div className="bg-emerald-50/70 p-3.5 rounded-xl border border-emerald-200/80 shadow-xs">
           <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 flex items-center justify-between">
-            <span>{isBoleta ? "Vigentes (>15 d)" : "VIGENTES (>30 D)"}</span>
+            <span>VIGENTES (&gt;30 D)</span>
             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
           </div>
           <div className="mt-2 text-xl font-extrabold text-emerald-900 font-mono">
@@ -935,7 +935,7 @@ export function GarantiasModuleView({
         {/* Próximas a Vencer */}
         <div className="bg-amber-50/80 p-3.5 rounded-xl border border-amber-300 shadow-xs">
           <div className="text-[10px] font-bold uppercase tracking-wider text-amber-800 flex items-center justify-between">
-            <span>{isBoleta ? "Por Vencer (1-15 d)" : "POR VENCER (1-30 D)"}</span>
+            <span>POR VENCER (1-30 D)</span>
             <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
           </div>
           <div className="mt-2 text-xl font-extrabold text-amber-900 font-mono">
@@ -947,7 +947,7 @@ export function GarantiasModuleView({
         {/* Vencidas */}
         <div className="bg-rose-50/80 p-3.5 rounded-xl border border-rose-300 shadow-xs">
           <div className="text-[10px] font-bold uppercase tracking-wider text-rose-800 flex items-center justify-between">
-            <span>{isBoleta ? "Vencidas (≤ 0 d)" : "VENCIDAS (<1 D)"}</span>
+            <span>VENCIDAS (&lt;1 D)</span>
             <XCircle className="h-3.5 w-3.5 text-rose-600" />
           </div>
           <div className="mt-2 text-xl font-extrabold text-rose-900 font-mono">
@@ -1029,9 +1029,9 @@ export function GarantiasModuleView({
               className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#E05A10]/20 focus:border-[#E05A10] bg-white font-medium text-slate-700"
             >
               <option value="TODOS">Todos los Estados</option>
-              <option value="VIGENTE">🟢 Vigente (&gt;15 días)</option>
-              <option value="PROXIMA_A_VENCER">🟡 Próxima a vencer (1-15 días)</option>
-              <option value="VENCIDA">🔴 Vencida (≤ 0 días)</option>
+              <option value="VIGENTE">🟢 Vigente (&gt;30 días)</option>
+              <option value="PROXIMA_A_VENCER">🟡 Por vencer (1-30 días)</option>
+              <option value="VENCIDA">🔴 Vencida (&lt;1 día)</option>
             </select>
           </div>
 

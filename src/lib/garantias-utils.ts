@@ -11,20 +11,40 @@ export function calculateDiasRestantes(fechaVencimiento: string): number {
   const parts = fechaVencimiento.split("-");
   if (parts.length < 3) return 0;
   const targetYear = parseInt(parts[0], 10);
-  const targetMonth = parseInt(parts[1], 10) - 1;
+  const targetMonth = parseInt(parts[1], 10);
   const targetDay = parseInt(parts[2], 10);
+  if (isNaN(targetYear) || isNaN(targetMonth) || isNaN(targetDay)) return 0;
 
-  const targetDate = new Date(targetYear, targetMonth, targetDay);
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let todayYear: number;
+  let todayMonth: number;
+  let todayDay: number;
 
-  const diffMs = targetDate.getTime() - today.getTime();
-  return Math.round(diffMs / (1000 * 60 * 60 * 24));
+  try {
+    const santiagoDate = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Santiago",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+    const [y, m, d] = santiagoDate.split("-").map((n) => parseInt(n, 10));
+    todayYear = y;
+    todayMonth = m;
+    todayDay = d;
+  } catch {
+    const now = new Date();
+    todayYear = now.getFullYear();
+    todayMonth = now.getMonth() + 1;
+    todayDay = now.getDate();
+  }
+
+  const targetUtc = Date.UTC(targetYear, targetMonth - 1, targetDay);
+  const todayUtc = Date.UTC(todayYear, todayMonth - 1, todayDay);
+  return Math.round((targetUtc - todayUtc) / (1000 * 60 * 60 * 24));
 }
 
 export function calculateEstadoGarantia(
   fechaVencimiento: string,
-  umbralPorVencer: number = 15
+  umbralPorVencer: number = 30
 ): {
   estado: EstadoGarantia;
   diasRestantes: number;

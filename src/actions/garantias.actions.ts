@@ -126,7 +126,7 @@ export async function getBoletasGarantiasAction(
   let items: GarantiaItemWithRelations[] = rawItems.map((b) => {
     const mandanteInfo = mandantesMap.get(b.mandante_id);
     const companiaInfo = companiasMap.get(b.compania_id);
-    const { estado, diasRestantes } = calculateEstadoGarantia(b.fecha_vencimiento);
+    const { estado, diasRestantes } = calculateEstadoGarantia(b.fecha_vencimiento, 30);
     const docGestiones = gestionesPorDocMap.get(b.id) || [];
     const ultimaGestion = docGestiones[0] || null;
 
