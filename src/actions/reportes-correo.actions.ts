@@ -966,7 +966,6 @@ export async function enviarReporteComprasPendientesAction(
       };
     }
 
-    const deudaProveedorFmt = formatClp(metrics.deudaProveedor);
     const html = generarHtmlReporteComprasDashboard({
       metrics,
       fechaReporte: ahora,
@@ -992,7 +991,7 @@ export async function enviarReporteComprasPendientesAction(
     await transporter.sendMail({
       from: `"Finanzas Core Tensacon" <${gmailUser}>`,
       to: destinatarios.join(", "),
-      subject: `[TENSACON] Resumen Facturas de Compras — Deuda Proveedor $ ${deudaProveedorFmt} (${metrics.docsDeudaProveedor} docs) | ${fechaTitulo}`,
+      subject: `[TENSACON] Resumen Facturas de Compras pendientes | ${fechaTitulo}`,
       html,
     });
 

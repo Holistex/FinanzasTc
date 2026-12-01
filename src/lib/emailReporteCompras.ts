@@ -130,7 +130,7 @@ export function generarHtmlReporteComprasDashboard({
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Resumen Ejecutivo — Facturas de Compras (SII)</title>
+  <title>Resumen Facturas de Compras pendientes</title>
 </head>
 <body style="margin:0;padding:0;background-color:#F1F5F9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0F172A;">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F5F9;padding:24px 12px;">
@@ -147,7 +147,7 @@ export function generarHtmlReporteComprasDashboard({
                       TENSACON S.A. — Gerencia de Administración y Finanzas
                     </div>
                     <div style="font-size:18px;font-weight:800;color:#FFFFFF;letter-spacing:0.2px;">
-                      RESUMEN EJECUTIVO — FACTURAS DE COMPRAS (SII)
+                      RESUMEN FACTURAS DE COMPRAS PENDIENTES
                     </div>
                   </td>
                   <td align="right" style="vertical-align:bottom;">
@@ -163,124 +163,136 @@ export function generarHtmlReporteComprasDashboard({
             </td>
           </tr>
 
-          <!-- Cuadrícula Dashboard (6 Tarjetas KPI en 2 Columnas) -->
+          <!-- Cuadrícula Simétrica 3x2 de 6 Tarjetas KPI -->
           <tr>
-            <td style="padding:24px 28px 16px 28px;">
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;border-spacing:0;">
+            <td style="padding:18px 18px 10px 18px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="10" style="border-collapse:separate;border-spacing:10px;">
+                <!-- Fila 1 -->
                 <tr>
-                  <!-- Columna Izquierda: 2 Tarjetas Grandes Apiladas -->
-                  <td width="46%" valign="top" style="padding-right:12px;">
-                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-                      <!-- Tarjeta 1: TOTAL COMPRAS -->
+                  <!-- Columna 1: TOTAL COMPRAS -->
+                  <td width="33.33%" valign="top" style="background-color:#FFFFFF;border:1px solid #CBD5E1;border-radius:10px;padding:14px 16px;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" height="84">
                       <tr>
-                        <td style="background-color:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;padding:16px 18px;">
-                          <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;color:#64748B;margin-bottom:8px;">
-                            TOTAL COMPRAS
-                          </div>
-                          <div style="font-size:24px;font-weight:800;color:#0F172A;font-family:monospace;line-height:1.2;">
-                            $ ${escapeHtml(formatClp(metrics.totalCompras))}
-                          </div>
-                          <div style="font-size:11px;color:#64748B;margin-top:8px;">
-                            ${metrics.totalDocsCompras} facturas DTE 33/34 · RCV SII
-                          </div>
+                        <td valign="top" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;color:#64748B;">
+                          TOTAL COMPRAS
                         </td>
                       </tr>
                       <tr>
-                        <td style="height:12px;font-size:1px;line-height:1px;">&nbsp;</td>
+                        <td valign="middle" style="font-size:21px;font-weight:800;color:#0F172A;font-family:monospace;padding:6px 0;">
+                          $ ${escapeHtml(formatClp(metrics.totalCompras))}
+                        </td>
                       </tr>
-                      <!-- Tarjeta 2: DEUDA PROVEEDOR -->
                       <tr>
-                        <td style="background-color:#EFF6FF;border:2px solid #3B82F6;border-radius:10px;padding:16px 18px;">
-                          <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;color:#1D4ED8;margin-bottom:8px;">
-                            DEUDA PROVEEDOR
-                          </div>
-                          <div style="font-size:24px;font-weight:800;color:#1D4ED8;font-family:monospace;line-height:1.2;">
-                            $ ${escapeHtml(formatClp(metrics.deudaProveedor))}
-                          </div>
-                          <div style="font-size:11px;font-weight:600;color:#1D4ED8;margin-top:8px;">
-                            ${metrics.docsDeudaProveedor} docs pendientes
-                          </div>
+                        <td valign="bottom" style="font-size:11px;color:#64748B;">
+                          ${metrics.totalDocsCompras} facturas DTE 33/34 · RCV SII
                         </td>
                       </tr>
                     </table>
                   </td>
 
-                  <!-- Columna Derecha: Cuadrícula 2x2 de 4 Tarjetas Compactas -->
-                  <td width="54%" valign="top">
-                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-                      <!-- Fila 1 -->
+                  <!-- Columna 2: DEUDA PROVEEDOR -->
+                  <td width="33.33%" valign="top" style="background-color:#EFF6FF;border:2px solid #2563EB;border-radius:10px;padding:14px 16px;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" height="84">
                       <tr>
-                        <td width="50%" valign="top" style="padding-right:6px;padding-bottom:12px;">
-                          <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-                            <tr>
-                              <td style="background-color:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;padding:14px 15px;">
-                                <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#64748B;margin-bottom:6px;">
-                                  EMP. RELACIONADA
-                                </div>
-                                <div style="font-size:18px;font-weight:800;color:#0F172A;font-family:monospace;line-height:1.2;">
-                                  $ ${escapeHtml(formatClp(metrics.empRelacionada))}
-                                </div>
-                                <div style="font-size:11px;color:#64748B;margin-top:6px;">
-                                  ${metrics.docsRelacionada} docs internos
-                                </div>
-                              </td>
-                            </tr>
-                          </table>
-                        </td>
-                        <td width="50%" valign="top" style="padding-left:6px;padding-bottom:12px;">
-                          <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-                            <tr>
-                              <td style="background-color:#FFFFFF;border:1px solid #DDD6FE;border-radius:10px;padding:14px 15px;">
-                                <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#64748B;margin-bottom:6px;">
-                                  EN FACTORING
-                                </div>
-                                <div style="font-size:18px;font-weight:800;color:#7C3AED;font-family:monospace;line-height:1.2;">
-                                  $ ${escapeHtml(formatClp(metrics.enFactoring))}
-                                </div>
-                                <div style="font-size:11px;color:#64748B;margin-top:6px;">
-                                  ${metrics.docsFactoring} docs cedidos
-                                </div>
-                              </td>
-                            </tr>
-                          </table>
+                        <td valign="top" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;color:#1D4ED8;">
+                          DEUDA PROVEEDOR
                         </td>
                       </tr>
-
-                      <!-- Fila 2 -->
                       <tr>
-                        <td width="50%" valign="top" style="padding-right:6px;">
-                          <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-                            <tr>
-                              <td style="background-color:#FFFFFF;border:1px solid #A7F3D0;border-radius:10px;padding:14px 15px;">
-                                <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#64748B;margin-bottom:6px;">
-                                  EN CONFIRMING
-                                </div>
-                                <div style="font-size:18px;font-weight:800;color:#059669;font-family:monospace;line-height:1.2;">
-                                  $ ${escapeHtml(formatClp(metrics.enConfirming))}
-                                </div>
-                                <div style="font-size:11px;color:#64748B;margin-top:6px;">
-                                  ${metrics.docsConfirming} docs programados
-                                </div>
-                              </td>
-                            </tr>
-                          </table>
+                        <td valign="middle" style="font-size:21px;font-weight:800;color:#1D4ED8;font-family:monospace;padding:6px 0;">
+                          $ ${escapeHtml(formatClp(metrics.deudaProveedor))}
                         </td>
-                        <td width="50%" valign="top" style="padding-left:6px;">
-                          <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-                            <tr>
-                              <td style="background-color:#FFFFFF;border:1px solid #FDE68A;border-radius:10px;padding:14px 15px;">
-                                <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#64748B;margin-bottom:6px;">
-                                  CON CHEQUE
-                                </div>
-                                <div style="font-size:18px;font-weight:800;color:#B45309;font-family:monospace;line-height:1.2;">
-                                  $ ${escapeHtml(formatClp(metrics.conCheque))}
-                                </div>
-                                <div style="font-size:11px;color:#64748B;margin-top:6px;">
-                                  ${metrics.docsCheque} cheques emitidos
-                                </div>
-                              </td>
-                            </tr>
-                          </table>
+                      </tr>
+                      <tr>
+                        <td valign="bottom" style="font-size:11px;font-weight:600;color:#1D4ED8;">
+                          ${metrics.docsDeudaProveedor} docs pendientes
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+
+                  <!-- Columna 3: EMP. RELACIONADA -->
+                  <td width="33.33%" valign="top" style="background-color:#FFFFFF;border:1px solid #CBD5E1;border-radius:10px;padding:14px 16px;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" height="84">
+                      <tr>
+                        <td valign="top" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;color:#64748B;">
+                          EMP. RELACIONADA
+                        </td>
+                      </tr>
+                      <tr>
+                        <td valign="middle" style="font-size:21px;font-weight:800;color:#0F172A;font-family:monospace;padding:6px 0;">
+                          $ ${escapeHtml(formatClp(metrics.empRelacionada))}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td valign="bottom" style="font-size:11px;color:#64748B;">
+                          ${metrics.docsRelacionada} docs internos
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+
+                <!-- Fila 2 -->
+                <tr>
+                  <!-- Columna 1: EN FACTORING -->
+                  <td width="33.33%" valign="top" style="background-color:#FAF5FF;border:1px solid #D8B4FE;border-radius:10px;padding:14px 16px;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" height="84">
+                      <tr>
+                        <td valign="top" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;color:#7C3AED;">
+                          EN FACTORING
+                        </td>
+                      </tr>
+                      <tr>
+                        <td valign="middle" style="font-size:21px;font-weight:800;color:#7C3AED;font-family:monospace;padding:6px 0;">
+                          $ ${escapeHtml(formatClp(metrics.enFactoring))}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td valign="bottom" style="font-size:11px;color:#64748B;">
+                          ${metrics.docsFactoring} docs cedidos
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+
+                  <!-- Columna 2: EN CONFIRMING -->
+                  <td width="33.33%" valign="top" style="background-color:#ECFDF5;border:1px solid #A7F3D0;border-radius:10px;padding:14px 16px;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" height="84">
+                      <tr>
+                        <td valign="top" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;color:#059669;">
+                          EN CONFIRMING
+                        </td>
+                      </tr>
+                      <tr>
+                        <td valign="middle" style="font-size:21px;font-weight:800;color:#059669;font-family:monospace;padding:6px 0;">
+                          $ ${escapeHtml(formatClp(metrics.enConfirming))}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td valign="bottom" style="font-size:11px;color:#64748B;">
+                          ${metrics.docsConfirming} docs programados
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+
+                  <!-- Columna 3: CON CHEQUE -->
+                  <td width="33.33%" valign="top" style="background-color:#FFFBEB;border:1px solid #FDE68A;border-radius:10px;padding:14px 16px;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" height="84">
+                      <tr>
+                        <td valign="top" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;color:#B45309;">
+                          CON CHEQUE
+                        </td>
+                      </tr>
+                      <tr>
+                        <td valign="middle" style="font-size:21px;font-weight:800;color:#B45309;font-family:monospace;padding:6px 0;">
+                          $ ${escapeHtml(formatClp(metrics.conCheque))}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td valign="bottom" style="font-size:11px;color:#64748B;">
+                          ${metrics.docsCheque} cheques emitidos
                         </td>
                       </tr>
                     </table>
