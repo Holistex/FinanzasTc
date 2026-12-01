@@ -6,10 +6,18 @@ import {
   isServerSupabaseConfigured,
 } from "@/lib/supabase/server";
 import { assertIsAdmin } from "@/lib/auth/session";
-import { getPolizasGarantiasAction } from "@/actions/garantias.actions";
-import { construirReportePolizasPorVencer } from "@/lib/emailReportePolizas";
+import {
+  getPolizasGarantiasAction,
+  getBoletasGarantiasAction,
+} from "@/actions/garantias.actions";
+import { getBancosAction } from "@/actions/mantenedores.actions";
+import {
+  filtrarGarantiasPorVencer,
+  generarHtmlReporteConsolidadoGarantias,
+} from "@/lib/emailReporteGarantias";
 
-const MODULO_POLIZAS = "POLIZAS_GARANTIA";
+const MODULO_CONSOLIDADO = "GARANTIAS_CONSOLIDADO";
+const MODULO_LEGACY = "POLIZAS_GARANTIA";
 
 export interface ConfigReporteCorreo {
   modulo: string;
@@ -50,7 +58,7 @@ function normalizeEmails(input: unknown): string[] {
   return valid;
 }
 
-export async function obtenerConfigReportePolizasAction(): Promise<{
+export async function obtenerConfigReporteGarantiasAction(): Promise<{
   success: boolean;
   data?: ConfigReporteCorreo;
   error?: string;
@@ -64,24 +72,42 @@ export async function obtenerConfigReportePolizasAction(): Promise<{
     }
 
     const supabase = await createServerSupabaseClient();
-    const { data, error } = await supabase
+    const { data: consolidadoData, error: consolidadoErr } = await supabase
       .from("configuracion_reportes_correo")
       .select("*")
-      .eq("modulo", MODULO_POLIZAS)
+      .eq("modulo", MODULO_CONSOLIDADO)
       .maybeSingle();
 
-    if (error) {
+    if (consolidadoErr) {
       return {
         success: false,
-        error: `Error consultando configuración: ${error.message}`,
+        error: `Error consultando configuración: ${consolidadoErr.message}`,
       };
+    }
+
+    let data = consolidadoData;
+
+    if (!data) {
+      const { data: legacyData, error: legacyErr } = await supabase
+        .from("configuracion_reportes_correo")
+        .select("*")
+        .eq("modulo", MODULO_LEGACY)
+        .maybeSingle();
+
+      if (legacyErr) {
+        return {
+          success: false,
+          error: `Error consultando configuración: ${legacyErr.message}`,
+        };
+      }
+      data = legacyData;
     }
 
     if (!data) {
       return {
         success: true,
         data: {
-          modulo: MODULO_POLIZAS,
+          modulo: MODULO_CONSOLIDADO,
           activo: false,
           destinatarios: [],
           ultimo_envio: null,
@@ -93,7 +119,7 @@ export async function obtenerConfigReportePolizasAction(): Promise<{
     return {
       success: true,
       data: {
-        modulo: String(data.modulo || MODULO_POLIZAS),
+        modulo: MODULO_CONSOLIDADO,
         activo: Boolean(data.activo),
         destinatarios: normalizeEmails(data.destinatarios),
         ultimo_envio: data.ultimo_envio ? String(data.ultimo_envio) : null,
@@ -108,7 +134,11 @@ export async function obtenerConfigReportePolizasAction(): Promise<{
   }
 }
 
-export async function guardarConfigReportePolizasAction(input: {
+export async function obtenerConfigReportePolizasAction() {
+  return obtenerConfigReporteGarantiasAction();
+}
+
+export async function guardarConfigReporteGarantiasAction(input: {
   activo: boolean;
   destinatarios: string[];
 }): Promise<{
@@ -136,7 +166,7 @@ export async function guardarConfigReportePolizasAction(input: {
     const { data: existing, error: fetchErr } = await supabase
       .from("configuracion_reportes_correo")
       .select("id, ultimo_envio")
-      .eq("modulo", MODULO_POLIZAS)
+      .eq("modulo", MODULO_CONSOLIDADO)
       .maybeSingle();
 
     if (fetchErr) {
@@ -166,7 +196,7 @@ export async function guardarConfigReportePolizasAction(input: {
       const { error: insertErr } = await supabase
         .from("configuracion_reportes_correo")
         .insert({
-          modulo: MODULO_POLIZAS,
+          modulo: MODULO_CONSOLIDADO,
           activo: Boolean(input.activo),
           destinatarios: destinatariosLimpios,
           updated_at: nowIso,
@@ -181,11 +211,12 @@ export async function guardarConfigReportePolizasAction(input: {
     }
 
     revalidatePath("/gestion-garantias/polizas-garantias");
+    revalidatePath("/gestion-garantias/boletas-garantias");
 
     return {
       success: true,
       data: {
-        modulo: MODULO_POLIZAS,
+        modulo: MODULO_CONSOLIDADO,
         activo: Boolean(input.activo),
         destinatarios: destinatariosLimpios,
         ultimo_envio: existing?.ultimo_envio ? String(existing.ultimo_envio) : null,
@@ -200,7 +231,14 @@ export async function guardarConfigReportePolizasAction(input: {
   }
 }
 
-export async function enviarReportePolizasAction(
+export async function guardarConfigReportePolizasAction(input: {
+  activo: boolean;
+  destinatarios: string[];
+}) {
+  return guardarConfigReporteGarantiasAction(input);
+}
+
+export async function enviarReporteConsolidadoGarantiasAction(
   destinatariosCustom?: string[],
   options?: { skipIfEmpty?: boolean }
 ): Promise<{
@@ -209,6 +247,7 @@ export async function enviarReportePolizasAction(
   reason?: string;
   destinatarios?: string[];
   totalPolizas?: number;
+  totalBoletas?: number;
   ultimo_envio?: string;
   error?: string;
 }> {
@@ -225,7 +264,7 @@ export async function enviarReportePolizasAction(
     let destinatarios = normalizeEmails(destinatariosCustom);
 
     if (destinatarios.length === 0) {
-      const configRes = await obtenerConfigReportePolizasAction();
+      const configRes = await obtenerConfigReporteGarantiasAction();
       if (!configRes.success) {
         return { success: false, error: configRes.error };
       }
@@ -239,23 +278,59 @@ export async function enviarReportePolizasAction(
       };
     }
 
-    const { items: polizas } = await getPolizasGarantiasAction();
-    const ahora = new Date();
-    const {
-      html,
-      totalPorVencer,
-      montoPorVencerUfFormatted,
-    } = construirReportePolizasPorVencer(polizas, ahora);
+    const [polizasRes, boletasRes, bancosList] = await Promise.all([
+      getPolizasGarantiasAction(),
+      getBoletasGarantiasAction(),
+      getBancosAction(undefined, true),
+    ]);
 
-    if (options?.skipIfEmpty && totalPorVencer === 0) {
+    const bancosMap = new Map<string, string>();
+    for (const banco of bancosList || []) {
+      if (banco.id && banco.nombre) {
+        bancosMap.set(banco.id, banco.nombre);
+      }
+    }
+
+    const boletasEnriched = (boletasRes.items || []).map((b) => {
+      if (
+        (!b.compania_razon_social || b.compania_razon_social === "No asignada") &&
+        b.compania_id &&
+        bancosMap.has(b.compania_id)
+      ) {
+        return {
+          ...b,
+          compania_razon_social: bancosMap.get(b.compania_id) || b.compania_razon_social,
+        };
+      }
+      return b;
+    });
+
+    const ahora = new Date();
+    const polizasPorVencer = filtrarGarantiasPorVencer(
+      polizasRes.items || [],
+      ahora
+    );
+    const boletasPorVencer = filtrarGarantiasPorVencer(boletasEnriched, ahora);
+
+    if (
+      options?.skipIfEmpty &&
+      polizasPorVencer.length + boletasPorVencer.length === 0
+    ) {
       return {
         success: true,
         skipped: true,
         totalPolizas: 0,
+        totalBoletas: 0,
         reason:
-          "No existen pólizas próximas a vencer en los próximos 30 días.",
+          "No existen pólizas ni boletas próximas a vencer en los próximos 30 días.",
       };
     }
+
+    const html = generarHtmlReporteConsolidadoGarantias({
+      polizasPorVencer,
+      boletasPorVencer,
+      fechaReporte: ahora,
+    });
 
     const fechaTitulo = new Intl.DateTimeFormat("es-CL", {
       timeZone: "America/Santiago",
@@ -277,7 +352,7 @@ export async function enviarReportePolizasAction(
       body: JSON.stringify({
         from: fromEmail,
         to: destinatarios,
-        subject: `[TENSACON] Alerta Pólizas Por Vencer — ${totalPorVencer} Documentos (UF ${montoPorVencerUfFormatted}) | ${fechaTitulo}`,
+        subject: `[TENSACON] Alerta Garantías Por Vencer — ${polizasPorVencer.length} Pólizas y ${boletasPorVencer.length} Boletas | ${fechaTitulo}`,
         html,
       }),
     });
@@ -303,7 +378,7 @@ export async function enviarReportePolizasAction(
       const { data: existing } = await supabase
         .from("configuracion_reportes_correo")
         .select("id")
-        .eq("modulo", MODULO_POLIZAS)
+        .eq("modulo", MODULO_CONSOLIDADO)
         .maybeSingle();
 
       if (existing?.id) {
@@ -316,7 +391,7 @@ export async function enviarReportePolizasAction(
           .eq("id", existing.id);
       } else {
         await supabase.from("configuracion_reportes_correo").insert({
-          modulo: MODULO_POLIZAS,
+          modulo: MODULO_CONSOLIDADO,
           activo: false,
           destinatarios,
           ultimo_envio: ultimoEnvioIso,
@@ -326,17 +401,28 @@ export async function enviarReportePolizasAction(
     }
 
     revalidatePath("/gestion-garantias/polizas-garantias");
+    revalidatePath("/gestion-garantias/boletas-garantias");
 
     return {
       success: true,
       destinatarios,
-      totalPolizas: totalPorVencer,
+      totalPolizas: polizasPorVencer.length,
+      totalBoletas: boletasPorVencer.length,
       ultimo_envio: ultimoEnvioIso,
     };
   } catch (err: any) {
     return {
       success: false,
-      error: err?.message || "Error inesperado al enviar el reporte de pólizas.",
+      error:
+        err?.message ||
+        "Error inesperado al enviar el reporte consolidado de garantías.",
     };
   }
+}
+
+export async function enviarReportePolizasAction(
+  destinatariosCustom?: string[],
+  options?: { skipIfEmpty?: boolean }
+) {
+  return enviarReporteConsolidadoGarantiasAction(destinatariosCustom, options);
 }

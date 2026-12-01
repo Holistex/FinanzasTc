@@ -55,9 +55,9 @@ import {
   registrarGestionGarantiaAction,
 } from "@/actions/garantias.actions";
 import {
-  obtenerConfigReportePolizasAction,
-  guardarConfigReportePolizasAction,
-  enviarReportePolizasAction,
+  obtenerConfigReporteGarantiasAction,
+  guardarConfigReporteGarantiasAction,
+  enviarReporteConsolidadoGarantiasAction,
 } from "@/actions/reportes-correo.actions";
 import { calculateEstadoGarantia } from "@/lib/garantias-utils";
 import { cn, formatDateCL, formatCLP, formatRutDisplay } from "@/lib/utils";
@@ -242,7 +242,7 @@ export function GarantiasModuleView({
     setReporteFeedback(null);
     setReporteLoadingConfig(true);
     try {
-      const res = await obtenerConfigReportePolizasAction();
+      const res = await obtenerConfigReporteGarantiasAction();
       if (!res.success || !res.data) {
         setReporteError(res.error || "No se pudo cargar la configuración.");
       } else {
@@ -281,7 +281,7 @@ export function GarantiasModuleView({
     setReporteFeedback(null);
     setReporteSavingConfig(true);
     try {
-      const res = await guardarConfigReportePolizasAction({
+      const res = await guardarConfigReporteGarantiasAction({
         activo: reporteActivo,
         destinatarios: reporteDestinatarios,
       });
@@ -311,7 +311,9 @@ export function GarantiasModuleView({
     }
     setReporteSendingNow(true);
     try {
-      const res = await enviarReportePolizasAction(reporteDestinatarios);
+      const res = await enviarReporteConsolidadoGarantiasAction(
+        reporteDestinatarios
+      );
       if (!res.success) {
         setReporteError(res.error || "No se pudo enviar el reporte.");
         return;
@@ -321,7 +323,7 @@ export function GarantiasModuleView({
       }
       const lista = (res.destinatarios || reporteDestinatarios).join(", ");
       setReporteFeedback(
-        `Reporte enviado exitosamente (${res.totalPolizas ?? 0} pólizas) a: ${lista}`
+        `Reporte consolidado enviado exitosamente (${res.totalPolizas ?? 0} pólizas y ${res.totalBoletas ?? 0} boletas por vencer) a: ${lista}`
       );
     } catch (err: any) {
       setReporteError(err?.message || "Error al enviar el reporte.");
@@ -859,7 +861,7 @@ export function GarantiasModuleView({
               Exportar PDF
             </button>
           )}
-          {!isBoleta && isAdmin && (
+          {isAdmin && (
             <button
               type="button"
               onClick={openReporteCorreoModal}
@@ -2186,10 +2188,10 @@ export function GarantiasModuleView({
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">
-                    Reporte Ejecutivo por Correo — Pólizas
+                    Reporte Ejecutivo Consolidado por Correo — Pólizas y Boletas
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    Envío tabular vía API Resend (manual y programación semanal)
+                    Consolida Pólizas + Boletas Por Vencer (1 - 30 días) vía API Resend
                   </p>
                 </div>
               </div>

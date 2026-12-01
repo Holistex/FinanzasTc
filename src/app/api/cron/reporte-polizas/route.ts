@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  obtenerConfigReportePolizasAction,
-  enviarReportePolizasAction,
+  obtenerConfigReporteGarantiasAction,
+  enviarReporteConsolidadoGarantiasAction,
 } from "@/actions/reportes-correo.actions";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +19,7 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const configRes = await obtenerConfigReportePolizasAction();
+    const configRes = await obtenerConfigReporteGarantiasAction();
     if (!configRes.success || !configRes.data) {
       return NextResponse.json(
         {
@@ -53,7 +53,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const sendRes = await enviarReportePolizasAction(
+    const sendRes = await enviarReporteConsolidadoGarantiasAction(
       configRes.data.destinatarios,
       { skipIfEmpty: true }
     );
@@ -81,6 +81,7 @@ export async function GET(request: NextRequest) {
         success: true,
         destinatarios: sendRes.destinatarios,
         totalPolizas: sendRes.totalPolizas,
+        totalBoletas: sendRes.totalBoletas,
         ultimo_envio: sendRes.ultimo_envio,
       },
       { status: 200 }
@@ -89,7 +90,9 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(
       {
         success: false,
-        error: err?.message || "Error ejecutando el cron de reporte de pólizas.",
+        error:
+          err?.message ||
+          "Error ejecutando el cron de reporte consolidado de garantías.",
       },
       { status: 500 }
     );
