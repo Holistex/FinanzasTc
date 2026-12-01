@@ -18,8 +18,9 @@ import {
 } from "@/lib/emailReporteGarantias";
 import { getFacturasComprasAction } from "@/actions/facturas-compras.actions";
 import {
-  filtrarFacturasComprasPendientes,
-  generarHtmlReporteComprasPendientes,
+  calcularMetricasDashboardCompras,
+  formatClp,
+  generarHtmlReporteComprasDashboard,
 } from "@/lib/emailReporteCompras";
 
 const MODULO_CONSOLIDADO = "GARANTIAS_CONSOLIDADO";
@@ -952,28 +953,22 @@ export async function enviarReporteComprasPendientesAction(
       };
     }
 
-    const { data: allCompras } = await getFacturasComprasAction();
+    const { data: allCompras, kpis } = await getFacturasComprasAction();
     const ahora = new Date();
-    const facturasPendientes = filtrarFacturasComprasPendientes(
-      allCompras || [],
-      ahora
-    );
+    const metrics = calcularMetricasDashboardCompras(allCompras || [], kpis);
 
-    if (options?.skipIfEmpty && facturasPendientes.length === 0) {
+    if (options?.skipIfEmpty && metrics.docsDeudaProveedor === 0) {
       return {
         success: true,
         skipped: true,
         totalDocumentos: 0,
-        reason: "No existen facturas de compras pendientes con saldo.",
+        reason: "No existen documentos pendientes en Deuda Proveedor.",
       };
     }
 
-    const totalSaldoCLP = Math.round(
-      facturasPendientes.reduce((acc, f) => acc + f.saldo_pendiente, 0)
-    ).toLocaleString("es-CL");
-
-    const html = generarHtmlReporteComprasPendientes({
-      facturasPendientes,
+    const deudaProveedorFmt = formatClp(metrics.deudaProveedor);
+    const html = generarHtmlReporteComprasDashboard({
+      metrics,
       fechaReporte: ahora,
     });
 
@@ -997,7 +992,7 @@ export async function enviarReporteComprasPendientesAction(
     await transporter.sendMail({
       from: `"Finanzas Core Tensacon" <${gmailUser}>`,
       to: destinatarios.join(", "),
-      subject: `[TENSACON] Reporte Facturas de Compras Pendientes — ${facturasPendientes.length} Documentos ($ ${totalSaldoCLP}) | ${fechaTitulo}`,
+      subject: `[TENSACON] Resumen Facturas de Compras — Deuda Proveedor $ ${deudaProveedorFmt} (${metrics.docsDeudaProveedor} docs) | ${fechaTitulo}`,
       html,
     });
 
@@ -1041,7 +1036,7 @@ export async function enviarReporteComprasPendientesAction(
     return {
       success: true,
       destinatarios,
-      totalDocumentos: facturasPendientes.length,
+      totalDocumentos: metrics.docsDeudaProveedor,
       ultimo_envio: ultimoEnvioIso,
     };
   } catch (err: any) {

@@ -1,8 +1,19 @@
 import { FacturaCompra } from "@/types/database.types";
-import { calcularDiasRestantesSantiago } from "@/lib/emailReporteGarantias";
-import { formatDateCL, formatRutDisplay } from "@/lib/utils";
 
-const RUTS_RELACIONADOS_EXCLUIDOS = new Set(["761735799", "761669389"]);
+export interface ComprasKpisInput {
+  totalCompras: number;
+  cantidadTotal: number;
+  totalDeudaProveedor: number;
+  cantidadDeudaProveedor: number;
+  totalFactoring: number;
+  cantidadFactoring: number;
+  totalConfirming: number;
+  cantidadConfirming: number;
+  totalCheque: number;
+  cantidadCheque: number;
+}
+
+const RUTS_RELACIONADOS = new Set(["761735799", "761669389"]);
 
 function escapeHtml(value: string | number | null | undefined): string {
   const str = String(value ?? "");
@@ -20,7 +31,7 @@ function normalizeRutDigits(rut: string | null | undefined): string {
     .toUpperCase();
 }
 
-function formatClp(value: number | null | undefined): string {
+export function formatClp(value: number | null | undefined): string {
   return Math.round(Number(value || 0)).toLocaleString("es-CL");
 }
 
@@ -40,199 +51,92 @@ function formatFechaHoraSantiago(fecha: Date): string {
   }
 }
 
-function formatTipoDte(tipoDoc: number | null | undefined): string {
-  const code = Number(tipoDoc || 33);
-  switch (code) {
-    case 33:
-      return "33 - Factura";
-    case 34:
-      return "34 - Exenta";
-    case 46:
-      return "46 - Compra";
-    case 56:
-      return "56 - N. Débito";
-    case 61:
-      return "61 - N. Crédito";
-    default:
-      return `${code} - DTE`;
-  }
+export interface DashboardComprasEmailMetrics {
+  totalCompras: number;
+  totalDocsCompras: number;
+  deudaProveedor: number;
+  docsDeudaProveedor: number;
+  empRelacionada: number;
+  docsRelacionada: number;
+  enFactoring: number;
+  docsFactoring: number;
+  enConfirming: number;
+  docsConfirming: number;
+  conCheque: number;
+  docsCheque: number;
 }
 
-export interface FacturaCompraPendienteEmail {
-  id: string;
-  tipo_doc: number;
-  folio: number;
-  rut_proveedor: string;
-  razon_social: string;
-  fecha_docto: string;
-  fecha_vencimiento: string;
-  modalidad: string;
-  saldo_pendiente: number;
-  diasRestantes: number;
-}
-
-export function filtrarFacturasComprasPendientes(
+export function calcularMetricasDashboardCompras(
   facturas: FacturaCompra[],
-  fechaReferencia: Date = new Date()
-): FacturaCompraPendienteEmail[] {
-  const result: FacturaCompraPendienteEmail[] = [];
+  kpis: ComprasKpisInput
+): DashboardComprasEmailMetrics {
+  let empRelacionada = 0;
+  let docsRelacionada = 0;
 
   for (const f of facturas) {
-    const saldo = Number(f.saldo_pendiente ?? f.monto_saldo ?? 0);
-    if (saldo <= 0) continue;
+    if (f.tipo_doc === 61) continue;
+    if (!RUTS_RELACIONADOS.has(normalizeRutDigits(f.rut_proveedor))) continue;
 
-    const estadoUpper = String(f.estado || "").trim().toUpperCase();
-    const modUpper = String(f.modalidad || f.modalidad_pago || "")
-      .trim()
-      .toUpperCase();
+    const mods = [
+      f.estado,
+      (f as unknown as Record<string, unknown>).modalidad_pago as
+        | string
+        | undefined,
+      (f as unknown as Record<string, unknown>).modalidad as string | undefined,
+    ].map((v) => String(v || "").toUpperCase());
 
     if (
-      estadoUpper === "PAGADA" ||
-      modUpper === "PAGADA" ||
-      estadoUpper === "COMPRA_TC" ||
-      modUpper === "COMPRA_TC"
+      mods.includes("PAGADA") ||
+      mods.includes("COMPRA_TC") ||
+      mods.includes("NETEO_NC")
     ) {
       continue;
     }
 
-    const rutNorm = normalizeRutDigits(f.rut_proveedor);
-    if (RUTS_RELACIONADOS_EXCLUIDOS.has(rutNorm)) {
-      continue;
+    const saldoPendiente = Number(f.saldo_pendiente ?? f.monto_saldo ?? 0);
+    if (saldoPendiente > 0) {
+      empRelacionada += saldoPendiente;
+      docsRelacionada += 1;
     }
-
-    const fechaVenc = f.fecha_vencimiento || f.fecha_docto || "";
-    const dias = calcularDiasRestantesSantiago(fechaVenc, fechaReferencia);
-
-    result.push({
-      id: f.id,
-      tipo_doc: Number(f.tipo_doc || 33),
-      folio: Number(f.folio || 0),
-      rut_proveedor: f.rut_proveedor || "",
-      razon_social: f.razon_social || "Proveedor sin razón social",
-      fecha_docto: f.fecha_docto || "",
-      fecha_vencimiento: fechaVenc,
-      modalidad: modUpper || estadoUpper || "DEUDA_PROVEEDOR",
-      saldo_pendiente: saldo,
-      diasRestantes: dias,
-    });
   }
 
-  return result;
+  return {
+    totalCompras: Number(kpis.totalCompras || 0),
+    totalDocsCompras: Number(kpis.cantidadTotal || 0),
+    deudaProveedor: Number(kpis.totalDeudaProveedor || 0),
+    docsDeudaProveedor: Number(kpis.cantidadDeudaProveedor || 0),
+    empRelacionada,
+    docsRelacionada,
+    enFactoring: Number(kpis.totalFactoring || 0),
+    docsFactoring: Number(kpis.cantidadFactoring || 0),
+    enConfirming: Number(kpis.totalConfirming || 0),
+    docsConfirming: Number(kpis.cantidadConfirming || 0),
+    conCheque: Number(kpis.totalCheque || 0),
+    docsCheque: Number(kpis.cantidadCheque || 0),
+  };
 }
 
-export function generarHtmlReporteComprasPendientes({
-  facturasPendientes,
+export function generarHtmlReporteComprasDashboard({
+  metrics,
   fechaReporte = new Date(),
 }: {
-  facturasPendientes: FacturaCompraPendienteEmail[];
+  metrics: DashboardComprasEmailMetrics;
   fechaReporte?: Date;
 }): string {
   const fechaFormateada = formatFechaHoraSantiago(fechaReporte);
-
-  // Tabla 1: Vencidas y próximas a vencer (<= 30 días), ordenadas por fecha_vencimiento ASC
-  const facturasUrgentes = facturasPendientes
-    .filter((f) => f.diasRestantes <= 30)
-    .sort((a, b) =>
-      (a.fecha_vencimiento || "").localeCompare(b.fecha_vencimiento || "")
-    );
-
-  // Tabla 2: Resumen agrupado por proveedor (RUT + Razón Social), ordenado mayor a menor saldo
-  const proveedoresMap = new Map<
-    string,
-    {
-      rut: string;
-      razonSocial: string;
-      cantidad: number;
-      subtotalSaldo: number;
-    }
-  >();
-
-  for (const f of facturasPendientes) {
-    const key = normalizeRutDigits(f.rut_proveedor) || f.razon_social;
-    const existing = proveedoresMap.get(key);
-    if (existing) {
-      existing.cantidad += 1;
-      existing.subtotalSaldo += f.saldo_pendiente;
-    } else {
-      proveedoresMap.set(key, {
-        rut: f.rut_proveedor,
-        razonSocial: f.razon_social,
-        cantidad: 1,
-        subtotalSaldo: f.saldo_pendiente,
-      });
-    }
-  }
-
-  const resumenProveedores = Array.from(proveedoresMap.values()).sort(
-    (a, b) => b.subtotalSaldo - a.subtotalSaldo
-  );
-
-  const tabla1RowsHtml =
-    facturasUrgentes.length === 0
-      ? `<tr>
-          <td colspan="9" style="padding:20px;text-align:center;color:#64748B;font-size:12px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFC;">
-            No existen facturas vencidas ni próximas a vencer en los próximos 30 días.
-          </td>
-        </tr>`
-      : facturasUrgentes
-          .map((f, idx) => {
-            const rowBg = idx % 2 === 0 ? "#FFFFFF" : "#F8FAFC";
-            const isVencida = f.diasRestantes < 1;
-            const estadoTexto = isVencida
-              ? `Vencida (${f.diasRestantes} d)`
-              : `Por Vencer (${f.diasRestantes} d)`;
-            const estadoColor = isVencida ? "#DC2626" : "#D97706";
-            const estadoBg = isVencida ? "#FEE2E2" : "#FEF3C7";
-
-            return `<tr style="background-color:${rowBg};">
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;color:#334155;font-size:11px;white-space:nowrap;">${escapeHtml(formatTipoDte(f.tipo_doc))}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;font-family:monospace;font-weight:700;color:#0F172A;font-size:11px;white-space:nowrap;">${escapeHtml(f.folio)}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;font-family:monospace;color:#475569;font-size:11px;white-space:nowrap;">${escapeHtml(formatRutDisplay(f.rut_proveedor) || f.rut_proveedor)}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;color:#0F172A;font-size:11px;font-weight:600;">${escapeHtml(f.razon_social)}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;font-family:monospace;color:#475569;font-size:11px;white-space:nowrap;text-align:center;">${escapeHtml(formatDateCL(f.fecha_docto))}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;font-family:monospace;font-weight:600;color:#0F172A;font-size:11px;white-space:nowrap;text-align:center;">${escapeHtml(formatDateCL(f.fecha_vencimiento))}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;text-align:center;white-space:nowrap;">
-                <span style="display:inline-block;padding:3px 8px;border-radius:12px;background-color:${estadoBg};color:${estadoColor};font-size:10px;font-weight:700;">
-                  ${escapeHtml(estadoTexto)}
-                </span>
-              </td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;color:#334155;font-size:10px;font-weight:600;white-space:nowrap;">${escapeHtml(f.modalidad)}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;font-family:monospace;font-weight:700;color:#0F172A;font-size:11px;text-align:right;white-space:nowrap;">$ ${escapeHtml(formatClp(f.saldo_pendiente))}</td>
-            </tr>`;
-          })
-          .join("");
-
-  const tabla2RowsHtml =
-    resumenProveedores.length === 0
-      ? `<tr>
-          <td colspan="4" style="padding:20px;text-align:center;color:#64748B;font-size:12px;border-bottom:1px solid #E2E8F0;background-color:#F8FAFC;">
-            No existen saldos pendientes con proveedores externos.
-          </td>
-        </tr>`
-      : resumenProveedores
-          .map((prov, idx) => {
-            const rowBg = idx % 2 === 0 ? "#FFFFFF" : "#F8FAFC";
-            return `<tr style="background-color:${rowBg};">
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;font-family:monospace;color:#475569;font-size:11px;white-space:nowrap;">${escapeHtml(formatRutDisplay(prov.rut) || prov.rut)}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;color:#0F172A;font-size:11px;font-weight:600;">${escapeHtml(prov.razonSocial)}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;font-family:monospace;color:#334155;font-size:11px;text-align:center;">${prov.cantidad}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;font-family:monospace;font-weight:700;color:#0F172A;font-size:11px;text-align:right;white-space:nowrap;">$ ${escapeHtml(formatClp(prov.subtotalSaldo))}</td>
-            </tr>`;
-          })
-          .join("");
 
   return `<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Reporte Ejecutivo de Facturas de Compras Pendientes</title>
+  <title>Resumen Ejecutivo — Facturas de Compras (SII)</title>
 </head>
 <body style="margin:0;padding:0;background-color:#F1F5F9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0F172A;">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#F1F5F9;padding:24px 12px;">
     <tr>
       <td align="center">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:1180px;background-color:#FFFFFF;border-radius:10px;overflow:hidden;border:1px solid #E2E8F0;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:920px;background-color:#FFFFFF;border-radius:12px;overflow:hidden;border:1px solid #E2E8F0;">
           <!-- Encabezado Corporativo -->
           <tr>
             <td style="background-color:#0F172A;padding:22px 28px;border-bottom:4px solid #E05A10;">
@@ -243,7 +147,7 @@ export function generarHtmlReporteComprasPendientes({
                       TENSACON S.A. — Gerencia de Administración y Finanzas
                     </div>
                     <div style="font-size:18px;font-weight:800;color:#FFFFFF;letter-spacing:0.2px;">
-                      REPORTE EJECUTIVO DE FACTURAS DE COMPRAS PENDIENTES / POR VENCER
+                      RESUMEN EJECUTIVO — FACTURAS DE COMPRAS (SII)
                     </div>
                   </td>
                   <td align="right" style="vertical-align:bottom;">
@@ -259,73 +163,143 @@ export function generarHtmlReporteComprasPendientes({
             </td>
           </tr>
 
-          <!-- Tabla 1: Facturas Vencidas y Próximas a Vencer -->
+          <!-- Cuadrícula Dashboard (6 Tarjetas KPI en 2 Columnas) -->
           <tr>
-            <td style="padding:20px 28px 8px 28px;">
-              <div style="font-size:12px;font-weight:800;letter-spacing:0.6px;text-transform:uppercase;color:#B45309;border-left:4px solid #E05A10;padding-left:10px;">
-                1. FACTURAS VENCIDAS Y PRÓXIMAS A VENCER (≤ 30 DÍAS)
-              </div>
-            </td>
-          </tr>
-          <tr>
-            <td style="padding:6px 28px 20px 28px;">
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border:1px solid #E2E8F0;border-radius:8px;overflow:hidden;">
-                <thead>
-                  <tr style="background-color:#0F172A;color:#FFFFFF;">
-                    <th style="padding:10px;text-align:left;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;white-space:nowrap;">TIPO DTE</th>
-                    <th style="padding:10px;text-align:left;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;white-space:nowrap;">FOLIO</th>
-                    <th style="padding:10px;text-align:left;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;white-space:nowrap;">RUT PROVEEDOR</th>
-                    <th style="padding:10px;text-align:left;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;">PROVEEDOR / RAZÓN SOCIAL</th>
-                    <th style="padding:10px;text-align:center;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;white-space:nowrap;">EMISIÓN</th>
-                    <th style="padding:10px;text-align:center;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;white-space:nowrap;">VENCIMIENTO</th>
-                    <th style="padding:10px;text-align:center;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;white-space:nowrap;">ESTADO / DÍAS</th>
-                    <th style="padding:10px;text-align:left;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;">MODALIDAD</th>
-                    <th style="padding:10px;text-align:right;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;white-space:nowrap;">SALDO PENDIENTE ($ CLP)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${tabla1RowsHtml}
-                </tbody>
+            <td style="padding:24px 28px 16px 28px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;border-spacing:0;">
+                <tr>
+                  <!-- Columna Izquierda: 2 Tarjetas Grandes Apiladas -->
+                  <td width="46%" valign="top" style="padding-right:12px;">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                      <!-- Tarjeta 1: TOTAL COMPRAS -->
+                      <tr>
+                        <td style="background-color:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;padding:16px 18px;">
+                          <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;color:#64748B;margin-bottom:8px;">
+                            TOTAL COMPRAS
+                          </div>
+                          <div style="font-size:24px;font-weight:800;color:#0F172A;font-family:monospace;line-height:1.2;">
+                            $ ${escapeHtml(formatClp(metrics.totalCompras))}
+                          </div>
+                          <div style="font-size:11px;color:#64748B;margin-top:8px;">
+                            ${metrics.totalDocsCompras} facturas DTE 33/34 · RCV SII
+                          </div>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td style="height:12px;font-size:1px;line-height:1px;">&nbsp;</td>
+                      </tr>
+                      <!-- Tarjeta 2: DEUDA PROVEEDOR -->
+                      <tr>
+                        <td style="background-color:#EFF6FF;border:2px solid #3B82F6;border-radius:10px;padding:16px 18px;">
+                          <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;color:#1D4ED8;margin-bottom:8px;">
+                            DEUDA PROVEEDOR
+                          </div>
+                          <div style="font-size:24px;font-weight:800;color:#1D4ED8;font-family:monospace;line-height:1.2;">
+                            $ ${escapeHtml(formatClp(metrics.deudaProveedor))}
+                          </div>
+                          <div style="font-size:11px;font-weight:600;color:#1D4ED8;margin-top:8px;">
+                            ${metrics.docsDeudaProveedor} docs pendientes
+                          </div>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+
+                  <!-- Columna Derecha: Cuadrícula 2x2 de 4 Tarjetas Compactas -->
+                  <td width="54%" valign="top">
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                      <!-- Fila 1 -->
+                      <tr>
+                        <td width="50%" valign="top" style="padding-right:6px;padding-bottom:12px;">
+                          <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                            <tr>
+                              <td style="background-color:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;padding:14px 15px;">
+                                <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#64748B;margin-bottom:6px;">
+                                  EMP. RELACIONADA
+                                </div>
+                                <div style="font-size:18px;font-weight:800;color:#0F172A;font-family:monospace;line-height:1.2;">
+                                  $ ${escapeHtml(formatClp(metrics.empRelacionada))}
+                                </div>
+                                <div style="font-size:11px;color:#64748B;margin-top:6px;">
+                                  ${metrics.docsRelacionada} docs internos
+                                </div>
+                              </td>
+                            </tr>
+                          </table>
+                        </td>
+                        <td width="50%" valign="top" style="padding-left:6px;padding-bottom:12px;">
+                          <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                            <tr>
+                              <td style="background-color:#FFFFFF;border:1px solid #DDD6FE;border-radius:10px;padding:14px 15px;">
+                                <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#64748B;margin-bottom:6px;">
+                                  EN FACTORING
+                                </div>
+                                <div style="font-size:18px;font-weight:800;color:#7C3AED;font-family:monospace;line-height:1.2;">
+                                  $ ${escapeHtml(formatClp(metrics.enFactoring))}
+                                </div>
+                                <div style="font-size:11px;color:#64748B;margin-top:6px;">
+                                  ${metrics.docsFactoring} docs cedidos
+                                </div>
+                              </td>
+                            </tr>
+                          </table>
+                        </td>
+                      </tr>
+
+                      <!-- Fila 2 -->
+                      <tr>
+                        <td width="50%" valign="top" style="padding-right:6px;">
+                          <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                            <tr>
+                              <td style="background-color:#FFFFFF;border:1px solid #A7F3D0;border-radius:10px;padding:14px 15px;">
+                                <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#64748B;margin-bottom:6px;">
+                                  EN CONFIRMING
+                                </div>
+                                <div style="font-size:18px;font-weight:800;color:#059669;font-family:monospace;line-height:1.2;">
+                                  $ ${escapeHtml(formatClp(metrics.enConfirming))}
+                                </div>
+                                <div style="font-size:11px;color:#64748B;margin-top:6px;">
+                                  ${metrics.docsConfirming} docs programados
+                                </div>
+                              </td>
+                            </tr>
+                          </table>
+                        </td>
+                        <td width="50%" valign="top" style="padding-left:6px;">
+                          <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                            <tr>
+                              <td style="background-color:#FFFFFF;border:1px solid #FDE68A;border-radius:10px;padding:14px 15px;">
+                                <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#64748B;margin-bottom:6px;">
+                                  CON CHEQUE
+                                </div>
+                                <div style="font-size:18px;font-weight:800;color:#B45309;font-family:monospace;line-height:1.2;">
+                                  $ ${escapeHtml(formatClp(metrics.conCheque))}
+                                </div>
+                                <div style="font-size:11px;color:#64748B;margin-top:6px;">
+                                  ${metrics.docsCheque} cheques emitidos
+                                </div>
+                              </td>
+                            </tr>
+                          </table>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
               </table>
             </td>
           </tr>
 
-          <!-- Tabla 2: Resumen de Deuda Pendiente por Proveedor -->
+          <!-- Llamado a la Acción -->
           <tr>
-            <td style="padding:4px 28px 8px 28px;">
-              <div style="font-size:12px;font-weight:800;letter-spacing:0.6px;text-transform:uppercase;color:#0F172A;border-left:4px solid #0F172A;padding-left:10px;">
-                2. RESUMEN DE DEUDA PENDIENTE POR PROVEEDOR
-              </div>
-            </td>
-          </tr>
-          <tr>
-            <td style="padding:6px 28px 24px 28px;">
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border:1px solid #E2E8F0;border-radius:8px;overflow:hidden;">
-                <thead>
-                  <tr style="background-color:#0F172A;color:#FFFFFF;">
-                    <th style="padding:10px;text-align:left;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;white-space:nowrap;">RUT PROVEEDOR</th>
-                    <th style="padding:10px;text-align:left;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;">PROVEEDOR / RAZÓN SOCIAL</th>
-                    <th style="padding:10px;text-align:center;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;white-space:nowrap;">CANT. DOCUMENTOS</th>
-                    <th style="padding:10px;text-align:right;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;white-space:nowrap;">SALDO PENDIENTE ($ CLP)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${tabla2RowsHtml}
-                </tbody>
-              </table>
-            </td>
-          </tr>
-
-          <!-- Pie de Correo -->
-          <tr>
-            <td style="background-color:#F8FAFC;padding:18px 28px;border-top:1px solid #E2E8F0;text-align:center;">
-              <p style="margin:0 0 12px 0;font-size:12px;color:#475569;">
-                Para gestionar modalidades de pago, neteos o registrar abonos, ingresa al módulo de Facturas de Compras:
+            <td style="background-color:#F8FAFC;padding:22px 28px;border-top:1px solid #E2E8F0;text-align:center;">
+              <p style="margin:0 0 16px 0;font-size:13px;color:#475569;line-height:1.5;">
+                Para revisar el detalle documento por documento, fechas de vencimiento, modalidades de pago o descargar respaldos, ingresa directamente a la plataforma:
               </p>
-              <a href="https://finanzastc.holistex.cl/compras-tensacon/facturas-compras" style="display:inline-block;padding:9px 18px;background-color:#E05A10;color:#FFFFFF;text-decoration:none;font-size:12px;font-weight:700;border-radius:6px;">
-                Ir a Facturas de Compras (SII)
+              <a href="https://finanzastc.holistex.cl/compras-tensacon/facturas-compras" style="display:inline-block;background-color:#E05A10;color:#FFFFFF;font-weight:bold;font-size:13px;padding:12px 24px;border-radius:8px;text-decoration:none;">
+                Revisar Detalle 1 a 1 en Facturas de Compras
               </a>
-              <p style="margin:12px 0 0 0;font-size:10px;color:#94A3B8;">
+              <p style="margin:14px 0 0 0;font-size:10px;color:#94A3B8;">
                 Enviado automáticamente por Finanzas Core Tensacon · https://finanzastc.holistex.cl/compras-tensacon/facturas-compras
               </p>
             </td>
