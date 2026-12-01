@@ -2192,7 +2192,7 @@ export function GarantiasModuleView({
                     Reporte Ejecutivo Consolidado por Correo — Pólizas y Boletas
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    Consolida Pólizas + Boletas Por Vencer (1 - 30 días) vía API Resend
+                    Consolida Pólizas + Boletas Por Vencer (1 - 30 días) vía Google Workspace
                   </p>
                 </div>
               </div>

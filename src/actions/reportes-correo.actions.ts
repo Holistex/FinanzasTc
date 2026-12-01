@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import nodemailer from "nodemailer";
 import {
   createServerSupabaseClient,
   isServerSupabaseConfigured,
@@ -269,12 +270,13 @@ export async function enviarReporteConsolidadoGarantiasAction(
       }
     }
 
-    const resendApiKey = (process.env.RESEND_API_KEY || "").trim();
-    if (!resendApiKey) {
+    const gmailUser = (process.env.GMAIL_SMTP_USER || "").trim();
+    const gmailPass = (process.env.GMAIL_SMTP_PASS || "").trim();
+    if (!gmailUser || !gmailPass) {
       return {
         success: false,
         error:
-          "Falta configurar la variable de entorno RESEND_API_KEY en el servidor.",
+          "Falta configurar GMAIL_SMTP_USER o GMAIL_SMTP_PASS en el servidor.",
       };
     }
 
@@ -356,37 +358,22 @@ export async function enviarReporteConsolidadoGarantiasAction(
       year: "numeric",
     }).format(ahora);
 
-    const fromEmail =
-      (process.env.REPORTES_FROM_EMAIL || "").trim() ||
-      "Finanzas Core Tensacon <onboarding@resend.dev>";
-
-    const resendRes = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${resendApiKey}`,
-        "Content-Type": "application/json",
+    const transporter = nodemailer.createTransport({
+      host: "smtp.gmail.com",
+      port: 465,
+      secure: true,
+      auth: {
+        user: gmailUser,
+        pass: gmailPass,
       },
-      body: JSON.stringify({
-        from: fromEmail,
-        to: destinatarios,
-        subject: `[TENSACON] Alerta Garantías Por Vencer — ${polizasPorVencer.length} Pólizas y ${boletasPorVencer.length} Boletas | ${fechaTitulo}`,
-        html,
-      }),
     });
 
-    if (!resendRes.ok) {
-      let detail = `HTTP ${resendRes.status}`;
-      try {
-        const errJson = await resendRes.json();
-        detail = errJson?.message || errJson?.error || JSON.stringify(errJson);
-      } catch {
-        // ignore JSON parse error
-      }
-      return {
-        success: false,
-        error: `Error en envío vía Resend: ${detail}`,
-      };
-    }
+    await transporter.sendMail({
+      from: `"Finanzas Core Tensacon" <${gmailUser}>`,
+      to: destinatarios.join(", "),
+      subject: `[TENSACON] Alerta Garantías Por Vencer — ${polizasPorVencer.length} Pólizas y ${boletasPorVencer.length} Boletas | ${fechaTitulo}`,
+      html,
+    });
 
     const ultimoEnvioIso = ahora.toISOString();
 
