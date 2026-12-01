@@ -142,21 +142,6 @@ export function generarHtmlReporteConsolidadoGarantias({
       (a.fecha_vencimiento || "").localeCompare(b.fecha_vencimiento || "")
     );
 
-  let sumaPolizasUF = 0;
-  for (const p of polizasSorted) {
-    sumaPolizasUF += p.montoUf;
-  }
-
-  let sumaBoletasUF = 0;
-  let sumaBoletasCLP = 0;
-  for (const b of boletasSorted) {
-    if (b.moneda === "CLP") {
-      sumaBoletasCLP += Number(b.monto || 0);
-    } else if (b.moneda !== "USD") {
-      sumaBoletasUF += Number(b.monto_uf ?? b.monto ?? 0);
-    }
-  }
-
   const fechaFormateada = formatFechaHoraSantiago(fechaReporte);
 
   const polizasRowsHtml =
@@ -273,39 +258,9 @@ export function generarHtmlReporteConsolidadoGarantias({
             </td>
           </tr>
 
-          <!-- Resumen Ejecutivo (5 Tarjetas KPI) -->
-          <tr>
-            <td style="padding:20px 28px 14px 28px;">
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;border-spacing:10px 0;">
-                <tr>
-                  <td width="20%" style="background-color:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;padding:12px 14px;text-align:center;">
-                    <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#B45309;margin-bottom:4px;">Pólizas Por Vencer</div>
-                    <div style="font-size:20px;font-weight:800;color:#D97706;font-family:monospace;">${polizasSorted.length} <span style="font-size:11px;font-weight:600;">docs</span></div>
-                  </td>
-                  <td width="20%" style="background-color:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;padding:12px 14px;text-align:center;">
-                    <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#64748B;margin-bottom:4px;">Monto Pólizas (UF)</div>
-                    <div style="font-size:17px;font-weight:800;color:#0F172A;font-family:monospace;">UF ${escapeHtml(formatUf(sumaPolizasUF))}</div>
-                  </td>
-                  <td width="20%" style="background-color:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;padding:12px 14px;text-align:center;">
-                    <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#B45309;margin-bottom:4px;">Boletas Por Vencer</div>
-                    <div style="font-size:20px;font-weight:800;color:#D97706;font-family:monospace;">${boletasSorted.length} <span style="font-size:11px;font-weight:600;">docs</span></div>
-                  </td>
-                  <td width="20%" style="background-color:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;padding:12px 14px;text-align:center;">
-                    <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#64748B;margin-bottom:4px;">Monto Boletas (UF)</div>
-                    <div style="font-size:17px;font-weight:800;color:#0F172A;font-family:monospace;">UF ${escapeHtml(formatUf(sumaBoletasUF))}</div>
-                  </td>
-                  <td width="20%" style="background-color:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;padding:12px 14px;text-align:center;">
-                    <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#64748B;margin-bottom:4px;">Monto Boletas (CLP)</div>
-                    <div style="font-size:17px;font-weight:800;color:#0F172A;font-family:monospace;">$ ${escapeHtml(formatClp(sumaBoletasCLP))}</div>
-                  </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
-
           <!-- Sección 1: Pólizas de Garantía -->
           <tr>
-            <td style="padding:10px 28px 8px 28px;">
+            <td style="padding:20px 28px 8px 28px;">
               <div style="font-size:12px;font-weight:800;letter-spacing:0.6px;text-transform:uppercase;color:#B45309;border-left:4px solid #E05A10;padding-left:10px;">
                 1. DETALLE DE PÓLIZAS DE GARANTÍA POR VENCER (PRÓXIMOS 1 A 30 DÍAS)
               </div>

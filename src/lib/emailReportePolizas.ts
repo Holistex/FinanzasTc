@@ -212,39 +212,9 @@ export function construirReportePolizasPorVencer(
             </td>
           </tr>
 
-          <!-- Resumen de 5 KPIs -->
-          <tr>
-            <td style="padding:20px 28px 12px 28px;">
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;border-spacing:10px 0;">
-                <tr>
-                  <td width="20%" style="background-color:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;padding:12px 14px;text-align:center;">
-                    <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#64748B;margin-bottom:4px;">Total Pólizas Activas</div>
-                    <div style="font-size:20px;font-weight:800;color:#0F172A;font-family:monospace;">${enriched.length}</div>
-                  </td>
-                  <td width="20%" style="background-color:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;padding:12px 14px;text-align:center;">
-                    <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#D97706;margin-bottom:4px;">Monto Por Vencer (UF)</div>
-                    <div style="font-size:18px;font-weight:800;color:#B45309;font-family:monospace;">UF ${escapeHtml(montoPorVencerUfFormatted)}</div>
-                  </td>
-                  <td width="20%" style="background-color:#F0FDF4;border:1px solid #BBF7D0;border-radius:8px;padding:12px 14px;text-align:center;">
-                    <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#16A34A;margin-bottom:4px;">Vigentes (&gt; 30 días)</div>
-                    <div style="font-size:20px;font-weight:800;color:#16A34A;font-family:monospace;">${vigentesCount}</div>
-                  </td>
-                  <td width="20%" style="background-color:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;padding:12px 14px;text-align:center;">
-                    <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#D97706;margin-bottom:4px;">Por Vencer (1 - 30 días)</div>
-                    <div style="font-size:20px;font-weight:800;color:#D97706;font-family:monospace;">${porVencerCount}</div>
-                  </td>
-                  <td width="20%" style="background-color:#FEF2F2;border:1px solid #FECACA;border-radius:8px;padding:12px 14px;text-align:center;">
-                    <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#DC2626;margin-bottom:4px;">Vencidas (&lt; 1 día)</div>
-                    <div style="font-size:20px;font-weight:800;color:#DC2626;font-family:monospace;">${vencidasCount}</div>
-                  </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
-
           <!-- Subtítulo Tabla -->
           <tr>
-            <td style="padding:8px 28px 8px 28px;">
+            <td style="padding:20px 28px 8px 28px;">
               <div style="font-size:12px;font-weight:800;letter-spacing:0.6px;text-transform:uppercase;color:#B45309;border-left:4px solid #D97706;padding-left:10px;">
                 DETALLE DE PÓLIZAS POR VENCER (PRÓXIMOS 1 A 30 DÍAS)
               </div>
