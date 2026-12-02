@@ -30,15 +30,15 @@ interface PagosTesoreriaClientProps {
   bancos?: MantenedorBanco[];
 }
 
-// Estructura fija y unívoca para las semanas del mes:
-export interface SemanaPeriodo {
-  id: string;        // Identificador unívoco estricto, ej: "sem-1", "sem-2"
-  label: string;     // Rango de fechas sin la palabra "Semana", ej: "05/10 al 11/10"
-  inicio: string;    // "2026-10-05"
-  fin: string;       // "2026-10-11"
+export interface SemanaPago {
+  id: string;        // Ej: "2026-12-04" (fecha del viernes inicio)
+  label: string;     // Ej: "04/12 al 10/12"
+  inicioStr: string; // Ej: "2026-12-04"
+  finStr: string;    // Ej: "2026-12-10"
 }
 
-export type SemanaMesInfo = SemanaPeriodo;
+export type SemanaPeriodo = SemanaPago;
+export type SemanaMesInfo = SemanaPago;
 
 interface MonthOption {
   key: string; // "YYYY-MM"
@@ -75,50 +75,61 @@ function normalizarFechaISO(raw: unknown): string {
   return str.slice(0, 10);
 }
 
-// Genera las semanas (Viernes a Jueves) que intersecan o componen un mes dado
-// Ej: Noviembre 2026 -> 30/10 al 05/11, 06/11 al 12/11, 13/11 al 19/11...
-function calcularSemanasDelMes(year: number, month: number): SemanaPeriodo[] {
-  const semanas: SemanaPeriodo[] = [];
+export function generarSemanasPagoMes(anio: number, mes: number): SemanaPago[] {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const toISO = (d: Date) =>
+    `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+  const toDDMM = (d: Date) =>
+    `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)}`;
 
-  // Primer día del mes (en UTC para evitar desfases horarios de zona)
-  const primerDia = new Date(Date.UTC(year, month - 1, 1));
-  // Último día del mes
-  const ultimoDia = new Date(Date.UTC(year, month, 0));
+  // 1. Partir desde el día 1 del mes seleccionado
+  const primerDiaMes = new Date(Date.UTC(anio, mes - 1, 1));
+  // getUTCDay(): 0=Dom, 1=Lun, 2=Mar, 3=Mié, 4=Jue, 5=Vie, 6=Sáb
+  const diaSemana = primerDiaMes.getUTCDay();
 
-  // Ajustar al viernes de la semana que contiene el primer día del mes
-  // getUTCDay(): 0=domingo, 1=lunes, ..., 5=viernes, 6=sábado
-  const diasDesdeViernes = (primerDia.getUTCDay() - 5 + 7) % 7;
-  const cursorViernes = new Date(primerDia.getTime());
-  cursorViernes.setUTCDate(primerDia.getUTCDate() - diasDesdeViernes);
+  // Retroceder al Viernes que contiene el día 1 del mes (offset 0 si ya es Viernes)
+  const diasDesdeViernes = (diaSemana + 2) % 7;
+  let cursorViernes = new Date(Date.UTC(anio, mes - 1, 1 - diasDesdeViernes));
 
-  let index = 1;
-  while (cursorViernes <= ultimoDia) {
-    const inicioSemana = new Date(cursorViernes.getTime());
-    const finSemana = new Date(cursorViernes.getTime());
-    finSemana.setUTCDate(cursorViernes.getUTCDate() + 6);
+  const semanas: SemanaPago[] = [];
 
-    const yInicio = inicioSemana.getUTCFullYear();
-    const mesInicio = String(inicioSemana.getUTCMonth() + 1).padStart(2, "0");
-    const diaInicio = String(inicioSemana.getUTCDate()).padStart(2, "0");
+  while (true) {
+    const finJueves = new Date(
+      Date.UTC(
+        cursorViernes.getUTCFullYear(),
+        cursorViernes.getUTCMonth(),
+        cursorViernes.getUTCDate() + 6
+      )
+    );
 
-    const yFin = finSemana.getUTCFullYear();
-    const mesFin = String(finSemana.getUTCMonth() + 1).padStart(2, "0");
-    const diaFin = String(finSemana.getUTCDate()).padStart(2, "0");
+    // Criterio de pertenencia: la semana pertenece al mes si su Jueves de cierre
+    // cae dentro del mes (garantiza continuidad exacta sin huecos ni solapamientos)
+    const juevesMes = finJueves.getUTCMonth() + 1;
+    const juevesAnio = finJueves.getUTCFullYear();
 
-    const inicio = `${yInicio}-${mesInicio}-${diaInicio}`;
-    const fin = `${yFin}-${mesFin}-${diaFin}`;
-    const label = `${diaInicio}/${mesInicio} al ${diaFin}/${mesFin}`;
+    if (juevesAnio > anio || (juevesAnio === anio && juevesMes > mes)) {
+      break;
+    }
 
-    semanas.push({
-      id: `sem-${index}`,
-      label,
-      inicio,
-      fin,
-    });
+    if (juevesAnio === anio && juevesMes === mes) {
+      const inicioStr = toISO(cursorViernes);
+      const finStr = toISO(finJueves);
+      semanas.push({
+        id: inicioStr,
+        label: `${toDDMM(cursorViernes)} al ${toDDMM(finJueves)}`,
+        inicioStr,
+        finStr,
+      });
+    }
 
-    index++;
-    // Avanzar 7 días estrictos
-    cursorViernes.setUTCDate(cursorViernes.getUTCDate() + 7);
+    // Avanzar al siguiente Viernes (+7 días)
+    cursorViernes = new Date(
+      Date.UTC(
+        cursorViernes.getUTCFullYear(),
+        cursorViernes.getUTCMonth(),
+        cursorViernes.getUTCDate() + 7
+      )
+    );
   }
 
   return semanas;
@@ -202,7 +213,7 @@ export function PagosTesoreriaClient({
     const [yStr, mStr] = selectedMonth.split("-");
     const year = parseInt(yStr, 10) || new Date().getFullYear();
     const month = parseInt(mStr, 10) || new Date().getMonth() + 1;
-    return calcularSemanasDelMes(year, month);
+    return generarSemanasPagoMes(year, month);
   }, [selectedMonth]);
 
   // Movimientos bancarios clasificados (considera giro o abono cuando giro === 0)
@@ -273,7 +284,7 @@ export function PagosTesoreriaClient({
       // Asignar a la semana correspondiente usando comparación estricta de string YYYY-MM-DD
       const fechaStr = normalizarFechaISO(l.fecha);
       const semanaMatch = semanasDelMes.find(
-        (sem) => fechaStr >= sem.inicio && fechaStr <= sem.fin
+        (sem) => fechaStr >= sem.inicioStr && fechaStr <= sem.finStr
       );
 
       if (semanaMatch) {
@@ -341,12 +352,12 @@ export function PagosTesoreriaClient({
     if (activeSemanaObj) {
       return lineasEgresosClasificados.filter((l) => {
         const fechaStr = normalizarFechaISO(l.fecha);
-        return fechaStr >= activeSemanaObj.inicio && fechaStr <= activeSemanaObj.fin;
+        return fechaStr >= activeSemanaObj.inicioStr && fechaStr <= activeSemanaObj.finStr;
       }).length;
     }
 
-    const minFecha = semanasDelMes[0].inicio;
-    const maxFecha = semanasDelMes[semanasDelMes.length - 1].fin;
+    const minFecha = semanasDelMes[0].inicioStr;
+    const maxFecha = semanasDelMes[semanasDelMes.length - 1].finStr;
     return lineasEgresosClasificados.filter((l) => {
       const fechaStr = normalizarFechaISO(l.fecha);
       return fechaStr >= minFecha && fechaStr <= maxFecha;
@@ -463,7 +474,7 @@ export function PagosTesoreriaClient({
           </div>
           <span className="text-[11px] text-slate-400 mt-1">
             {activeSemanaObj
-              ? `Rango auditado: ${activeSemanaObj.inicio} al ${activeSemanaObj.fin}`
+              ? `Rango auditado: ${activeSemanaObj.inicioStr} al ${activeSemanaObj.finStr}`
               : `Período analítico seleccionado: ${mesLabelActual}`}
           </span>
         </div>
