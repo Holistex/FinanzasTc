@@ -1927,53 +1927,27 @@ export function FacturasComprasTable({
                     </div>
                   </div>
 
-                  {/* Programación y Frecuencia */}
-                  <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
-                    <div className="flex items-center justify-between gap-3">
-                      <div>
-                        <div className="text-xs font-bold text-slate-800">
-                          Envío Automático Programado
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          {reporteFrecuencia === "SEMANAL_LUNES"
-                            ? "Todos los Lunes a las 08:30 AM (hora Chile)"
-                            : "De Lunes a Viernes a las 08:30 AM (hora Chile)"}
-                        </div>
-                      </div>
-                      <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={reporteActivo}
-                          onChange={(e) => setReporteActivo(e.target.checked)}
-                          className="h-4 w-4 rounded border-slate-300 text-[#E05A10] focus:ring-[#E05A10]"
-                        />
-                        <span className="text-xs font-semibold text-slate-700">
-                          {reporteActivo ? "Activo" : "Pausado"}
-                        </span>
-                      </label>
-                    </div>
-
+                  {/* Programación Lunes a Viernes */}
+                  <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                        Frecuencia
-                      </label>
-                      <select
-                        value={reporteFrecuencia}
-                        onChange={(e) =>
-                          setReporteFrecuencia(
-                            e.target.value as "LUNES_A_VIERNES" | "SEMANAL_LUNES"
-                          )
-                        }
-                        className="w-full px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-white font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#E05A10]/20 focus:border-[#E05A10]"
-                      >
-                        <option value="LUNES_A_VIERNES">
-                          Lunes a Viernes · 08:30 AM (Chile)
-                        </option>
-                        <option value="SEMANAL_LUNES">
-                          Semanal Lunes · 08:30 AM (Chile)
-                        </option>
-                      </select>
+                      <div className="text-xs font-bold text-slate-800">
+                        Envío Automático (Lunes a Viernes)
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        De Lunes a Viernes a las 08:30 AM (hora Chile)
+                      </div>
                     </div>
+                    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={reporteActivo}
+                        onChange={(e) => setReporteActivo(e.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300 text-[#E05A10] focus:ring-[#E05A10]"
+                      />
+                      <span className="text-xs font-semibold text-slate-700">
+                        {reporteActivo ? "Activo" : "Pausado"}
+                      </span>
+                    </label>
                   </div>
 
                   {/* Último envío */}

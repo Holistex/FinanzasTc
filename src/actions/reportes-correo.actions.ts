@@ -254,7 +254,7 @@ export async function guardarConfigReportePolizasAction(input: {
 
 export async function enviarReporteConsolidadoGarantiasAction(
   destinatariosCustom?: string[],
-  options?: { skipIfEmpty?: boolean; isCron?: boolean }
+  options?: { skipIfEmpty?: boolean; isCron?: boolean; bypassAuth?: boolean }
 ): Promise<{
   success: boolean;
   skipped?: boolean;
@@ -266,7 +266,7 @@ export async function enviarReporteConsolidadoGarantiasAction(
   error?: string;
 }> {
   try {
-    if (!options?.isCron) {
+    if (!options?.isCron && !options?.bypassAuth) {
       const authCheck = await assertIsAdmin();
       if (!authCheck.authorized) {
         return {
@@ -433,7 +433,7 @@ export async function enviarReporteConsolidadoGarantiasAction(
 
 export async function enviarReportePolizasAction(
   destinatariosCustom?: string[],
-  options?: { skipIfEmpty?: boolean; isCron?: boolean }
+  options?: { skipIfEmpty?: boolean; isCron?: boolean; bypassAuth?: boolean }
 ) {
   return enviarReporteConsolidadoGarantiasAction(destinatariosCustom, options);
 }
@@ -904,7 +904,7 @@ export async function guardarConfigReporteComprasAction(input: {
 
 export async function enviarReporteComprasPendientesAction(
   destinatariosCustom?: string[],
-  options?: { skipIfEmpty?: boolean; isCron?: boolean }
+  options?: { skipIfEmpty?: boolean; isCron?: boolean; bypassAuth?: boolean }
 ): Promise<{
   success: boolean;
   skipped?: boolean;
@@ -915,7 +915,7 @@ export async function enviarReporteComprasPendientesAction(
   error?: string;
 }> {
   try {
-    if (!options?.isCron) {
+    if (!options?.isCron && !options?.bypassAuth) {
       const authCheck = await assertIsAdmin();
       if (!authCheck.authorized) {
         return {

@@ -164,10 +164,7 @@ function getReporteMetadata(row: ConfigReporteCorreoRow): {
   descripcion: string;
   programacion: string;
 } {
-  const progLabel =
-    row.frecuencia === "SEMANAL_LUNES"
-      ? "Semanal Lunes · 08:30 AM (Chile)"
-      : "Lunes a Viernes · 08:30 AM (Chile)";
+  const progLabel = "Lunes a Viernes · 08:30 AM (Chile)";
 
   if (row.modulo === "GARANTIAS_CONSOLIDADO") {
     return {
@@ -1047,26 +1044,13 @@ export function EventosClient({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  Frecuencia de envío automático
-                </label>
-                <select
-                  value={editFrecuencia}
-                  onChange={(e) =>
-                    setEditFrecuencia(
-                      e.target.value as "LUNES_A_VIERNES" | "SEMANAL_LUNES"
-                    )
-                  }
-                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#E05A10]/20 focus:border-[#E05A10] bg-white font-semibold text-slate-700"
-                >
-                  <option value="LUNES_A_VIERNES">
-                    Lunes a Viernes · 08:30 AM (Chile)
-                  </option>
-                  <option value="SEMANAL_LUNES">
-                    Semanal Lunes · 08:30 AM (Chile)
-                  </option>
-                </select>
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-700">
+                  Programación automática
+                </span>
+                <span className="text-xs font-semibold text-slate-600">
+                  Lunes a Viernes · 08:30 AM (Chile)
+                </span>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">

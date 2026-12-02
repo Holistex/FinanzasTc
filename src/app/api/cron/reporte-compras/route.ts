@@ -54,21 +54,6 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    if (
-      configRes.data.frecuencia === "SEMANAL_LUNES" &&
-      !isMondayInSantiago()
-    ) {
-      return NextResponse.json(
-        {
-          success: true,
-          skipped: true,
-          reason:
-            "Configuración semanal (Lunes): hoy no corresponde envío automático.",
-        },
-        { status: 200 }
-      );
-    }
-
     if (configRes.data.destinatarios.length === 0) {
       return NextResponse.json(
         {

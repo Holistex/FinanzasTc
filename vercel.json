@@ -2,11 +2,7 @@
   "regions": ["yul1"],
   "crons": [
     {
-      "path": "/api/cron/reporte-polizas",
-      "schedule": "30 11 * * 1-5"
-    },
-    {
-      "path": "/api/cron/reporte-compras",
+      "path": "/api/cron/reportes-diarios",
       "schedule": "30 11 * * 1-5"
     }
   ]
