@@ -954,7 +954,13 @@ export interface MantenedorTipoPago {
   updated_at?: string;
 }
 
-export type BancoCartola = "Banco Itaú" | "Banco Santander";
+export type BancoCartola =
+  | "Banco Itaú"
+  | "Banco Santander"
+  | "Banco Internacional"
+  | "Banco Security"
+  | "Banco de Chile"
+  | "Banco BCI";
 
 export interface CartolaBancaria {
   id: string;

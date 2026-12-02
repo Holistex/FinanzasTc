@@ -108,6 +108,16 @@ function parseFechaCartola(raw: unknown, fallbackYear: number = 2026): string | 
   const str = String(raw).trim().toUpperCase();
   if (!str) return null;
 
+  // 0. Número serial de Excel en formato string (ej. "46354")
+  if (/^\d{5}$/.test(str)) {
+    const serial = parseInt(str, 10);
+    if (serial >= 40000 && serial <= 55000) {
+      const excelEpoch = new Date(Date.UTC(1899, 11, 30));
+      const d = new Date(excelEpoch.getTime() + serial * 86400000);
+      return d.toISOString().slice(0, 10);
+    }
+  }
+
   // 1. Formato Itaú: "01SEP", "15-SEP", "01 SEP", "01/SEP", "01SEP2026"
   const matchItau = str.match(/^(\d{1,2})[\s\-\/]*([A-Z]{3})(?:[\s\-\/]*(\d{2,4}))?$/);
   if (matchItau) {
@@ -769,18 +779,27 @@ export async function importarCartolaBancariaExcelAction(
     const bancoRaw = formData.get("banco");
     const file = formData.get("file");
 
+    const BANCOS_VALIDOS: BancoCartola[] = [
+      "Banco Itaú",
+      "Banco Santander",
+      "Banco Internacional",
+      "Banco Security",
+      "Banco de Chile",
+      "Banco BCI",
+    ];
+
     if (!bancoRaw || typeof bancoRaw !== "string") {
       return {
         success: false,
-        error: "Debe seleccionar el Banco de origen (Banco Itaú o Banco Santander).",
+        error: "Debe seleccionar el Banco de origen.",
       };
     }
 
     const banco = bancoRaw.trim() as BancoCartola;
-    if (banco !== "Banco Itaú" && banco !== "Banco Santander") {
+    if (!BANCOS_VALIDOS.includes(banco)) {
       return {
         success: false,
-        error: "Banco no válido. Seleccione Banco Itaú o Banco Santander.",
+        error: `Banco no válido (${banco}). Seleccione uno de los bancos soportados.`,
       };
     }
 
@@ -994,7 +1013,7 @@ export async function importarCartolaBancariaExcelAction(
           saldo,
         });
       }
-    } else {
+    } else if (banco === "Banco Santander") {
       // ======================================================================
       // B. PARSER BANCO SANTANDER
       // Encabezado:
@@ -1269,6 +1288,178 @@ export async function importarCartolaBancariaExcelAction(
         parsedMovimientos.push({
           fecha: fechaParsed,
           numero_operacion: numDocStr || null,
+          descripcion,
+          giro,
+          abono,
+          saldo: saldoVal,
+        });
+      }
+    } else if (banco === "Banco Internacional") {
+      // ======================================================================
+      // C. PARSER BANCO INTERNACIONAL (Internacional *.xls / *.xlsx)
+      // - Hoja: Primera hoja ("Cartola Historica")
+      // - N° Cuenta: fila índice 7, col índice 2 (C8)
+      // - Encabezados: fila índice 16 (Fila 17 Excel)
+      // - Movimientos: desde fila índice 17 (Fila 18 Excel)
+      // ======================================================================
+      numeroCuenta = getCellString(matrix, 8, 2);
+      numeroCartola = "MOV";
+
+      for (let r = 17; r < matrix.length; r++) {
+        const row = matrix[r];
+        if (!row) continue;
+
+        const fechaParsed = parseFechaCartola(row[0]);
+        if (!fechaParsed) continue;
+
+        const descripcion = String(row[1] ?? "").trim();
+        if (!descripcion) continue;
+
+        const opRaw =
+          row[2] !== undefined && row[2] !== null ? String(row[2]).trim() : "";
+        const numeroOperacion = !opRaw || opRaw === "0" ? null : opRaw;
+
+        const giro = Math.abs(parseMontoClp(row[3]));
+        const abono = Math.abs(parseMontoClp(row[4]));
+        const saldoVal =
+          row[5] !== "" && row[5] !== null && row[5] !== undefined
+            ? parseMontoClp(row[5])
+            : null;
+
+        if (giro === 0 && abono === 0 && saldoVal === null) continue;
+
+        parsedMovimientos.push({
+          fecha: fechaParsed,
+          numero_operacion: numeroOperacion,
+          descripcion,
+          giro,
+          abono,
+          saldo: saldoVal,
+        });
+      }
+    } else if (banco === "Banco Security") {
+      // ======================================================================
+      // D. PARSER BANCO SECURITY (Security *.xlsx / *.xls)
+      // - Hoja: Primera hoja ("CartolaHistorica...")
+      // - N° Cuenta: fila índice 3, col índice 1 (B4)
+      // - Encabezados: fila índice 13 (Fila 14 Excel)
+      // - Movimientos: desde fila índice 14 (Fila 15 Excel), detener si Col 0 no es fecha válida
+      // ======================================================================
+      numeroCuenta = getCellString(matrix, 4, 1);
+      numeroCartola = "MOV";
+
+      for (let r = 14; r < matrix.length; r++) {
+        const row = matrix[r];
+        if (!row) break;
+
+        const fechaParsed = parseFechaCartola(row[0]);
+        if (!fechaParsed) break;
+
+        const descripcion = String(row[1] ?? "").trim();
+        if (!descripcion) continue;
+
+        const opRaw =
+          row[2] !== undefined && row[2] !== null ? String(row[2]).trim() : "";
+        const numeroOperacion = !opRaw || opRaw === "0" ? null : opRaw;
+
+        const giro = Math.abs(parseMontoClp(row[3]));
+        const abono = Math.abs(parseMontoClp(row[4]));
+        const saldoVal =
+          row[5] !== "" && row[5] !== null && row[5] !== undefined
+            ? parseMontoClp(row[5])
+            : null;
+
+        parsedMovimientos.push({
+          fecha: fechaParsed,
+          numero_operacion: numeroOperacion,
+          descripcion,
+          giro,
+          abono,
+          saldo: saldoVal,
+        });
+      }
+    } else if (banco === "Banco de Chile") {
+      // ======================================================================
+      // E. PARSER BANCO DE CHILE (Chile *.xls / *.xlsx)
+      // - Hoja: Primera hoja ("Hoja1")
+      // - N° Cuenta: fila índice 10, col índice 3 (D11)
+      // - Encabezados: fila índice 21 (Fila 22 Excel)
+      // - Movimientos: desde fila índice 22 (Fila 23 Excel)
+      // ======================================================================
+      numeroCuenta = getCellString(matrix, 11, 3);
+      numeroCartola = "MOV";
+
+      for (let r = 22; r < matrix.length; r++) {
+        const row = matrix[r];
+        if (!row) continue;
+
+        const fechaParsed = parseFechaCartola(row[1]);
+        if (!fechaParsed) continue;
+
+        const descripcion = String(row[3] ?? "").trim();
+        if (!descripcion) continue;
+
+        const opRaw =
+          row[6] !== undefined && row[6] !== null ? String(row[6]).trim() : "";
+        const numeroOperacion = !opRaw || opRaw === "0" ? null : opRaw;
+
+        const giro = Math.abs(parseMontoClp(row[7]));
+        const abono = Math.abs(parseMontoClp(row[8]));
+        const saldoVal =
+          row[9] !== "" && row[9] !== null && row[9] !== undefined
+            ? parseMontoClp(row[9])
+            : null;
+
+        if (giro === 0 && abono === 0 && saldoVal === null) continue;
+
+        parsedMovimientos.push({
+          fecha: fechaParsed,
+          numero_operacion: numeroOperacion,
+          descripcion,
+          giro,
+          abono,
+          saldo: saldoVal,
+        });
+      }
+    } else if (banco === "Banco BCI") {
+      // ======================================================================
+      // F. PARSER BANCO BCI (Bci *.xlsx / *.xls)
+      // - Hoja: Primera hoja ("Cuenta-Corriente")
+      // - N° Cuenta: fila índice 6, col índice 1 (B7, limpiar prefijo "CLP ")
+      // - Encabezados: fila índice 14 (Fila 15 Excel)
+      // - Movimientos: desde fila índice 15 (Fila 16 Excel)
+      // ======================================================================
+      const rawCuentaBci = getCellString(matrix, 7, 1);
+      numeroCuenta = rawCuentaBci.replace(/^CLP\s+/i, "").trim();
+      numeroCartola = "MOV";
+
+      for (let r = 15; r < matrix.length; r++) {
+        const row = matrix[r];
+        if (!row) continue;
+
+        const fechaParsed =
+          parseFechaCartola(row[1]) || parseFechaCartola(row[0]);
+        if (!fechaParsed) continue;
+
+        const descripcion = String(row[3] ?? "").trim();
+        if (!descripcion) continue;
+
+        const opRaw =
+          row[4] !== undefined && row[4] !== null ? String(row[4]).trim() : "";
+        const numeroOperacion = !opRaw || opRaw === "0" ? null : opRaw;
+
+        const giro = Math.abs(parseMontoClp(row[5]));
+        const abono = Math.abs(parseMontoClp(row[6]));
+        const saldoVal =
+          row[7] !== "" && row[7] !== null && row[7] !== undefined
+            ? parseMontoClp(row[7])
+            : null;
+
+        if (giro === 0 && abono === 0 && saldoVal === null) continue;
+
+        parsedMovimientos.push({
+          fecha: fechaParsed,
+          numero_operacion: numeroOperacion,
           descripcion,
           giro,
           abono,

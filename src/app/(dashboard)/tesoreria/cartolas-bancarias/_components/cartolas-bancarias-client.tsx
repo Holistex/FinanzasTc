@@ -519,17 +519,40 @@ export function CartolasBancariasClient({
   };
 
   const renderBancoBadge = (banco?: string) => {
-    if (banco === "Banco Santander") {
-      return (
-        <span className="inline-flex items-center gap-1.5 rounded-md bg-red-50 border border-red-200 px-2.5 py-0.5 text-[11px] font-bold text-red-700">
-          <span className="h-1.5 w-1.5 rounded-full bg-red-600" />
-          Banco Santander
-        </span>
-      );
-    }
+    const styles: Record<string, { bg: string; dot: string }> = {
+      "Banco Santander": {
+        bg: "bg-red-50 border-red-200 text-red-700",
+        dot: "bg-red-600",
+      },
+      "Banco Internacional": {
+        bg: "bg-sky-50 border-sky-200 text-sky-700",
+        dot: "bg-sky-600",
+      },
+      "Banco Security": {
+        bg: "bg-purple-50 border-purple-200 text-purple-700",
+        dot: "bg-purple-600",
+      },
+      "Banco de Chile": {
+        bg: "bg-blue-50 border-blue-200 text-blue-700",
+        dot: "bg-blue-600",
+      },
+      "Banco BCI": {
+        bg: "bg-emerald-50 border-emerald-200 text-emerald-700",
+        dot: "bg-emerald-600",
+      },
+    };
+    const st = styles[banco || ""] || {
+      bg: "bg-orange-50 border-orange-200 text-[#E05A10]",
+      dot: "bg-[#E05A10]",
+    };
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-md bg-orange-50 border border-orange-200 px-2.5 py-0.5 text-[11px] font-bold text-[#E05A10]">
-        <span className="h-1.5 w-1.5 rounded-full bg-[#E05A10]" />
+      <span
+        className={cn(
+          "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-0.5 text-[11px] font-bold",
+          st.bg
+        )}
+      >
+        <span className={cn("h-1.5 w-1.5 rounded-full", st.dot)} />
         {banco || "Banco Itaú"}
       </span>
     );
@@ -553,7 +576,7 @@ export function CartolasBancariasClient({
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Importación homologada de movimientos bancarios (Banco Itaú y Banco Santander) y clasificación por Tipo de Pago
+              Importación homologada de movimientos bancarios (Itaú, Santander, Internacional, Security, de Chile y BCI) y clasificación por Tipo de Pago
             </p>
           </div>
         </div>
@@ -759,6 +782,10 @@ export function CartolasBancariasClient({
               <option value="TODOS">Todos los Bancos</option>
               <option value="Banco Itaú">Banco Itaú</option>
               <option value="Banco Santander">Banco Santander</option>
+              <option value="Banco Internacional">Banco Internacional</option>
+              <option value="Banco Security">Banco Security</option>
+              <option value="Banco de Chile">Banco de Chile</option>
+              <option value="Banco BCI">Banco BCI</option>
             </select>
           </div>
 
@@ -916,7 +943,7 @@ export function CartolasBancariasClient({
                       </p>
                       <p className="text-xs text-slate-400 max-w-md">
                         {lineas.length === 0
-                          ? "Haz clic en 'Importar Saldos Bancarios' para cargar tus archivos Excel (.xlsx / .xls) de Banco Itaú o Banco Santander."
+                          ? "Haz clic en 'Importar Saldos Bancarios' para cargar tus archivos Excel (.xlsx / .xls) de Banco Itaú, Santander, Internacional, Security, de Chile o BCI."
                           : activeTab === "PENDIENTES"
                           ? "Cambia a la pestaña 'Movimientos Clasificados' para revisar o reversar las líneas ya asignadas."
                           : activeTab === "CLASIFICADOS"
@@ -1246,8 +1273,17 @@ export function CartolasBancariasClient({
                   1. Seleccionar Banco de Origen{" "}
                   <span className="text-rose-500">*</span>
                 </label>
-                <div className="grid grid-cols-2 gap-2.5">
-                  {(["Banco Itaú", "Banco Santander"] as const).map((banco) => {
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {(
+                    [
+                      "Banco Itaú",
+                      "Banco Santander",
+                      "Banco Internacional",
+                      "Banco Security",
+                      "Banco de Chile",
+                      "Banco BCI",
+                    ] as const
+                  ).map((banco) => {
                     const active = importBanco === banco;
                     return (
                       <button
@@ -1258,7 +1294,7 @@ export function CartolasBancariasClient({
                           setImportError(null);
                         }}
                         className={cn(
-                          "flex items-center justify-center gap-2 rounded-lg border px-4 py-3 text-xs font-bold transition-all",
+                          "flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2.5 text-xs font-bold transition-all cursor-pointer",
                           active
                             ? "border-[#E05A10] bg-orange-50/80 text-slate-900 ring-2 ring-[#E05A10]/20 shadow-xs"
                             : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
@@ -1266,19 +1302,28 @@ export function CartolasBancariasClient({
                       >
                         <Landmark
                           className={cn(
-                            "h-4 w-4",
+                            "h-3.5 w-3.5 shrink-0",
                             active ? "text-[#E05A10]" : "text-slate-400"
                           )}
                         />
-                        <span>{banco}</span>
+                        <span className="truncate">{banco}</span>
                       </button>
                     );
                   })}
                 </div>
                 <p className="text-[11px] text-slate-500 mt-1.5">
-                  {importBanco === "Banco Itaú"
-                    ? "Parser Itaú: Extrae N° Cuenta (A10), N° Cartola (D10), Período (E10) y movimientos desde fila 15."
-                    : "Parser Santander: Interpreta columna de Monto, indicador C/A (Cargo/Abono), N° Documento y Fecha desde fila 17."}
+                  {importBanco === "Banco Itaú" &&
+                    "Parser Itaú: Extrae N° Cuenta (A10/B5), N° Cartola (D10) y movimientos desde fila 15."}
+                  {importBanco === "Banco Santander" &&
+                    "Parser Santander: Interpreta columna de Monto, indicador C/A (Cargo/Abono), N° Documento y Fecha desde fila 17."}
+                  {importBanco === "Banco Internacional" &&
+                    "Parser Internacional: Extrae N° Cuenta (C8), encabezados en fila 17 y movimientos (Cargos/Depósitos/Saldo) desde fila 18."}
+                  {importBanco === "Banco Security" &&
+                    "Parser Security: Extrae N° Cuenta (B4), encabezados en fila 14 y movimientos desde fila 15 (se detiene antes del resumen)."}
+                  {importBanco === "Banco de Chile" &&
+                    "Parser Banco de Chile: Extrae N° Cuenta (D11), encabezados en fila 22 y movimientos (Cargos/Abonos/Saldo CLP) desde fila 23."}
+                  {importBanco === "Banco BCI" &&
+                    "Parser BCI: Extrae N° Cuenta (B7 sin prefijo CLP), encabezados en fila 15 y movimientos (Cargo/Abono/Saldo) desde fila 16."}
                 </p>
               </div>
 
