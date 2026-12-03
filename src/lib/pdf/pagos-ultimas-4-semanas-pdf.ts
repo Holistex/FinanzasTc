@@ -118,15 +118,6 @@ export function exportPagosUltimas4SemanasToPdf({
   const tiposMap = new Map<string, MantenedorTipoPago>();
   tiposPago.forEach((tp) => tiposMap.set(tp.id, tp));
 
-  // Filtrar egresos clasificados y asignarlos a las últimas 4 semanas
-  interface MovimientoMatched {
-    linea: CartolaLinea;
-    fechaStr: string;
-    categoria: string;
-    monto: number;
-    semana: Semana4Pagos;
-  }
-
   const categoriasMap = new Map<
     string,
     { semanas: Record<string, number>; total: number }
@@ -137,7 +128,7 @@ export function exportPagosUltimas4SemanasToPdf({
     totalesSemanales[s.id] = 0;
   });
 
-  const movimientosMatched: MovimientoMatched[] = [];
+  let totalMovimientosMatched = 0;
 
   for (const l of lineas) {
     if (!l.tipo_pago_id) continue;
@@ -172,14 +163,7 @@ export function exportPagosUltimas4SemanasToPdf({
     entry.semanas[semMatch.id] = (entry.semanas[semMatch.id] || 0) + monto;
     entry.total += monto;
     totalesSemanales[semMatch.id] = (totalesSemanales[semMatch.id] || 0) + monto;
-
-    movimientosMatched.push({
-      linea: l,
-      fechaStr,
-      categoria: cat,
-      monto,
-      semana: semMatch,
-    });
+    totalMovimientosMatched += 1;
   }
 
   const matrizFilas = Array.from(categoriasMap.entries())
@@ -193,12 +177,8 @@ export function exportPagosUltimas4SemanasToPdf({
   const granTotal4Semanas = matrizFilas.reduce((acc, f) => acc + f.total, 0);
   const topConcepto = matrizFilas[0] || null;
 
-  const detalleOrdenado = [...movimientosMatched].sort((a, b) =>
-    b.fechaStr.localeCompare(a.fechaStr)
-  );
-
   // =========================================================================
-  // GENERACIÓN PDF (Estándar Corporativo Claro Tensacon)
+  // GENERACIÓN PDF (1 PÁGINA EJECUTIVA — Estándar Corporativo Claro Tensacon)
   // =========================================================================
   const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -305,7 +285,7 @@ export function exportPagosUltimas4SemanasToPdf({
     },
     {
       label: "GIROS CLASIFICADOS (4 SEMANAS)",
-      value: `${movimientosMatched.length} movimientos en ${matrizFilas.length} conceptos`,
+      value: `${totalMovimientosMatched} movimientos en ${matrizFilas.length} conceptos`,
       bg: [248, 250, 252] as [number, number, number],
       border: [203, 213, 225] as [number, number, number],
       valColor: [15, 23, 42] as [number, number, number],
@@ -330,13 +310,13 @@ export function exportPagosUltimas4SemanasToPdf({
     doc.text(kpi.value, x + 3.5, kpiY + 11);
   });
 
-  // 3. Tabla 1: Matriz Comparativa por Concepto
-  let currentY = kpiY + kpiH + 7;
+  // 3. Tabla Única: Matriz Comparativa por Concepto
+  const currentY = kpiY + kpiH + 7;
   doc.setFont("helvetica", "bold");
   doc.setFontSize(9);
   doc.setTextColor(15, 23, 42);
   doc.text(
-    "1. MATRIZ COMPARATIVA DE EGRESOS POR CONCEPTO (ÚLTIMAS 4 SEMANAS)",
+    "MATRIZ COMPARATIVA DE EGRESOS POR CONCEPTO (ÚLTIMAS 4 SEMANAS)",
     margin,
     currentY
   );
@@ -372,7 +352,7 @@ export function exportPagosUltimas4SemanasToPdf({
 
   autoTable(doc, {
     startY: currentY + 2.5,
-    margin: { left: margin, right: margin, bottom: 14 },
+    margin: { left: margin, right: margin, bottom: 24 },
     head: [
       [
         "CONCEPTO / TIPO DE PAGO",
@@ -391,7 +371,7 @@ export function exportPagosUltimas4SemanasToPdf({
     },
     styles: {
       fontSize: 7.5,
-      cellPadding: 2.2,
+      cellPadding: 2,
       textColor: [30, 41, 59],
       lineColor: [226, 232, 240],
       lineWidth: 0.2,
@@ -417,96 +397,40 @@ export function exportPagosUltimas4SemanasToPdf({
     },
   });
 
-  // 4. Tabla 2: Detalle de Giros / Pagos Clasificados
+  // 4. Pie Institucional y Firma debajo de la tabla
   const finalYMatrix =
     (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable
-      ?.finalY || currentY + 30;
-  currentY = finalYMatrix + 8;
+      ?.finalY || currentY + 40;
+  const sigY = Math.min(finalYMatrix + 12, pageHeight - 16);
 
-  if (currentY > pageHeight - 35) {
-    doc.addPage();
-    currentY = 16;
-  }
-
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(9);
-  doc.setTextColor(15, 23, 42);
+  doc.setFont("helvetica", "italic");
+  doc.setFontSize(7.5);
+  doc.setTextColor(100, 116, 139);
   doc.text(
-    "2. DETALLE DE GIROS / PAGOS CLASIFICADOS EN LAS ÚLTIMAS 4 SEMANAS",
+    "Consolidado extraído desde FINANZAS CORE Tensacon · Departamento de Tesorería.",
     margin,
-    currentY
+    sigY
   );
 
-  const detailBody: RowInput[] =
-    detalleOrdenado.length === 0
-      ? [
-          [
-            {
-              content:
-                "No existen giros clasificados registrados en el período seleccionado.",
-              colSpan: 6,
-              styles: {
-                halign: "center" as const,
-                textColor: [100, 116, 139] as [number, number, number],
-              },
-            },
-          ],
-        ]
-      : detalleOrdenado.map((m) => {
-          const l = m.linea;
-          const bancoOp = l.numero_operacion
-            ? `${l.banco || "Banco"}\nOp: ${l.numero_operacion}`
-            : l.banco || "—";
-          return [
-            m.semana.label,
-            formatDateCL(m.fechaStr),
-            bancoOp,
-            m.categoria,
-            l.descripcion || "—",
-            formatCLP(m.monto),
-          ];
-        });
+  // Línea de firma a la derecha
+  const sigLineW = 64;
+  const sigLineX = pageWidth - margin - sigLineW;
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.35);
+  doc.line(sigLineX, sigY - 4.5, pageWidth - margin, sigY - 4.5);
 
-  autoTable(doc, {
-    startY: currentY + 2.5,
-    margin: { left: margin, right: margin, bottom: 14 },
-    head: [
-      [
-        "SEMANA",
-        "FECHA",
-        "BANCO / N° OP.",
-        "CONCEPTO / TIPO DE PAGO",
-        "DESCRIPCIÓN MOVIMIENTO",
-        "MONTO ($ CLP)",
-      ],
-    ],
-    body: detailBody,
-    theme: "striped",
-    headStyles: {
-      fillColor: [15, 23, 42],
-      textColor: [255, 255, 255],
-      fontStyle: "bold",
-      fontSize: 7.2,
-    },
-    styles: {
-      fontSize: 7,
-      cellPadding: 2,
-      textColor: [30, 41, 59],
-      lineColor: [226, 232, 240],
-      lineWidth: 0.2,
-      valign: "top",
-    },
-    columnStyles: {
-      0: { cellWidth: 28, halign: "center", fontStyle: "bold" },
-      1: { cellWidth: 22, halign: "center" },
-      2: { cellWidth: 34 },
-      3: { cellWidth: 44, fontStyle: "bold" },
-      4: { cellWidth: "auto" },
-      5: { cellWidth: 30, halign: "right", fontStyle: "bold" },
-    },
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text("Gerencia de Administración y Finanzas", pageWidth - margin, sigY, {
+    align: "right",
   });
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7);
+  doc.setTextColor(100, 116, 139);
+  doc.text("TENSACON S.A.", pageWidth - margin, sigY + 3.5, { align: "right" });
 
-  // Pie de página corporativo en todas las páginas
+  // Pie de página corporativo
   const totalPages = doc.getNumberOfPages();
   for (let i = 1; i <= totalPages; i++) {
     doc.setPage(i);
@@ -516,12 +440,12 @@ export function exportPagosUltimas4SemanasToPdf({
     doc.text(
       "Finanzas Core Tensacon · Tesorería Pagos (Últimas 4 Semanas Viernes a Jueves)",
       margin,
-      pageHeight - 7
+      pageHeight - 6
     );
     doc.text(
       `Página ${i} de ${totalPages}`,
       pageWidth - margin,
-      pageHeight - 7,
+      pageHeight - 6,
       { align: "right" }
     );
   }
