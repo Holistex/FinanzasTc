@@ -13,6 +13,7 @@ import {
   X,
   Layers,
   Banknote,
+  FileDown,
 } from "lucide-react";
 import {
   CartolaLinea,
@@ -372,6 +373,17 @@ export function PagosTesoreriaClient({
     });
   };
 
+  const handleExportarPagosUltimas4SemanasPDF = async () => {
+    const { exportPagosUltimas4SemanasToPdf } = await import(
+      "@/lib/pdf/pagos-ultimas-4-semanas-pdf"
+    );
+    exportPagosUltimas4SemanasToPdf({
+      lineas,
+      tiposPago,
+      selectedBanco,
+    });
+  };
+
   const mesLabelActual =
     mesesDisponibles.find((m) => m.key === selectedMonth)?.label ||
     selectedMonth;
@@ -399,8 +411,15 @@ export function PagosTesoreriaClient({
           </div>
         </div>
 
-        {/* Espacio superior derecho limpio y despejado */}
-        <div className="hidden sm:block" />
+        {/* Botón Exportar PDF (Últimas 4 Semanas) en esquina superior derecha */}
+        <button
+          type="button"
+          onClick={handleExportarPagosUltimas4SemanasPDF}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#E05A10] hover:bg-[#c84e0c] text-white font-semibold text-xs shadow-sm transition-colors cursor-pointer shrink-0"
+        >
+          <FileDown className="w-4 h-4" />
+          Exportar PDF (Últimas 4 Semanas)
+        </button>
       </div>
 
       {/* 2. MÉTRICAS SUPERIORES KPI */}

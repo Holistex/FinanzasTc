@@ -28,7 +28,6 @@ import {
   CalendarDays,
   ShieldCheck,
   AlertTriangle,
-  FileDown,
 } from "lucide-react";
 import {
   FacturaVenta,
@@ -179,15 +178,6 @@ export function GestionCobranzaView({
     });
   };
 
-  const handleExportarUltimas4SemanasPDF = async () => {
-    const { exportUltimas4SemanasCobranzaToPdf } = await import(
-      "@/lib/pdf/cobranza-semanal-pdf-generator"
-    );
-    exportUltimas4SemanasCobranzaToPdf({
-      resumenSemanas: data.resumenSemanas,
-    });
-  };
-
   const toggleFacturaExpand = (facturaId: string) => {
     setExpandedFacturas((prev) => ({
       ...prev,
@@ -300,26 +290,15 @@ export function GestionCobranzaView({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleExportarUltimas4SemanasPDF}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#E05A10] hover:bg-[#c84e0c] text-white font-semibold text-xs shadow-sm transition-colors cursor-pointer"
-          >
-            <FileDown className="w-4 h-4" />
-            Exportar PDF (Últimas 4 Semanas)
-          </button>
-
-          <button
-            type="button"
-            onClick={handleRefresh}
-            disabled={isPending}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 transition-colors disabled:opacity-50"
-          >
-            <RotateCcw className={cn("h-3.5 w-3.5", isPending && "animate-spin")} />
-            <span>Actualizar</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handleRefresh}
+          disabled={isPending}
+          className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 transition-colors disabled:opacity-50"
+        >
+          <RotateCcw className={cn("h-3.5 w-3.5", isPending && "animate-spin")} />
+          <span>Actualizar</span>
+        </button>
       </div>
 
       {/* 2. Top 3 KPI Cards */}
