@@ -100,6 +100,124 @@ function getUltimas4SemanasViernesJueves(ahora: Date = new Date()): Semana4Pagos
   return semanas;
 }
 
+function formatMillones(val: number, withSpace: boolean = true): string {
+  const space = withSpace ? " " : "";
+  if (val >= 1_000_000) {
+    return `$${space}${(val / 1_000_000).toFixed(1).replace(".", ",")}M`;
+  }
+  if (val >= 1_000) {
+    return `$${space}${Math.round(val / 1_000)}K`;
+  }
+  if (val > 0) {
+    return `$${space}${Math.round(val)}`;
+  }
+  return "$0";
+}
+
+function getConceptoColor(categoria: string): [number, number, number] {
+  const up = categoria.toUpperCase();
+  if (up.includes("PROVEEDOR")) return [15, 23, 42]; // #0F172A
+  if (up.includes("IMPUESTO") || up.includes("SII")) return [224, 90, 16]; // #E05A10
+  if (up.includes("FACTORING") || up.includes("CONFIRMING")) return [37, 99, 235]; // #2563EB
+  if (up.includes("REMUNERACION")) return [16, 185, 129]; // #10B981
+  if (up.includes("PASIVO")) return [124, 58, 237]; // #7C3AED
+  if (up.includes("CAJA CHICA")) return [245, 158, 11]; // #F59E0B
+  return [148, 163, 184]; // #94A3B8
+}
+
+function truncateText(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, maxLen - 1)}…`;
+}
+
+function drawCorporateHeader(
+  doc: jsPDF,
+  margin: number,
+  pageWidth: number,
+  subtitleDept: string,
+  fechaEmision: string,
+  horaEmision: string
+): number {
+  const headerTopY = 10;
+  const logoHeight = 9.5;
+  const logoWidth = logoHeight * LOGO_TENSACON_RATIO;
+
+  try {
+    doc.addImage(
+      LOGO_TENSACON_BASE64,
+      "PNG",
+      margin,
+      headerTopY,
+      logoWidth,
+      logoHeight
+    );
+  } catch {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(13);
+    doc.setTextColor(224, 90, 16);
+    doc.text("TENSACON S.A.", margin, headerTopY + 7);
+  }
+
+  const sepX = margin + logoWidth + 3.5;
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.4);
+  doc.line(sepX, headerTopY + 0.5, sepX, headerTopY + logoHeight - 0.5);
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text("Gerencia de Administración y Finanzas", sepX + 3.5, headerTopY + 4);
+
+  doc.setFont("helvetica", "bold");
+  doc.setTextColor(30, 41, 59);
+  doc.text(subtitleDept, sepX + 3.5, headerTopY + 8);
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    `Emisión: ${fechaEmision}, ${horaEmision} hrs · Santiago de Chile`,
+    pageWidth - margin,
+    headerTopY + 6,
+    { align: "right" }
+  );
+
+  return headerTopY + logoHeight;
+}
+
+function drawSignatureBlock(
+  doc: jsPDF,
+  margin: number,
+  pageWidth: number,
+  sigY: number
+) {
+  doc.setFont("helvetica", "italic");
+  doc.setFontSize(7.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    "Consolidado extraído desde FINANZAS CORE Tensacon · Departamento de Tesorería.",
+    margin,
+    sigY
+  );
+
+  const sigLineW = 64;
+  const sigLineX = pageWidth - margin - sigLineW;
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.35);
+  doc.line(sigLineX, sigY - 4.5, pageWidth - margin, sigY - 4.5);
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text("Gerencia de Administración y Finanzas", pageWidth - margin, sigY, {
+    align: "right",
+  });
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7);
+  doc.setTextColor(100, 116, 139);
+  doc.text("TENSACON S.A.", pageWidth - margin, sigY + 3.5, { align: "right" });
+}
+
 export function exportPagosUltimas4SemanasToPdf({
   lineas,
   tiposPago,
@@ -186,58 +304,19 @@ export function exportPagosUltimas4SemanasToPdf({
   const margin = 14;
   const contentWidth = pageWidth - margin * 2;
 
-  // 1. Membrete Corporativo Claro Tensacon
-  const headerTopY = 10;
-  const logoHeight = 9.5;
-  const logoWidth = logoHeight * LOGO_TENSACON_RATIO;
-
-  try {
-    doc.addImage(
-      LOGO_TENSACON_BASE64,
-      "PNG",
-      margin,
-      headerTopY,
-      logoWidth,
-      logoHeight
-    );
-  } catch {
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(13);
-    doc.setTextColor(224, 90, 16);
-    doc.text("TENSACON S.A.", margin, headerTopY + 7);
-  }
-
-  const sepX = margin + logoWidth + 3.5;
-  doc.setDrawColor(203, 213, 225);
-  doc.setLineWidth(0.4);
-  doc.line(sepX, headerTopY + 0.5, sepX, headerTopY + logoHeight - 0.5);
-
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(7.5);
-  doc.setTextColor(71, 85, 105);
-  doc.text("Gerencia de Administración y Finanzas", sepX + 3.5, headerTopY + 4);
-
-  doc.setFont("helvetica", "bold");
-  doc.setTextColor(30, 41, 59);
-  doc.text(
-    "Departamento de Tesorería · Matriz Analítica de Pagos",
-    sepX + 3.5,
-    headerTopY + 8
-  );
-
+  // 1. Membrete Corporativo Claro Tensacon (Página 1)
   const { fecha: fechaEmision, hora: horaEmision } = formatFechaHoraSantiago(ahora);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(7.5);
-  doc.setTextColor(100, 116, 139);
-  doc.text(
-    `Emisión: ${fechaEmision}, ${horaEmision} hrs · Santiago de Chile`,
-    pageWidth - margin,
-    headerTopY + 6,
-    { align: "right" }
+  const headerBottomY = drawCorporateHeader(
+    doc,
+    margin,
+    pageWidth,
+    "Departamento de Tesorería · Matriz Analítica de Pagos",
+    fechaEmision,
+    horaEmision
   );
 
   // Título Principal
-  const titleY = headerTopY + logoHeight + 6;
+  const titleY = headerBottomY + 6;
   doc.setFont("helvetica", "bold");
   doc.setFontSize(11);
   doc.setTextColor(15, 23, 42);
@@ -397,40 +476,341 @@ export function exportPagosUltimas4SemanasToPdf({
     },
   });
 
-  // 4. Pie Institucional y Firma debajo de la tabla
+  // 4. Pie Institucional y Firma debajo de la tabla (Página 1)
   const finalYMatrix =
     (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable
       ?.finalY || currentY + 40;
-  const sigY = Math.min(finalYMatrix + 12, pageHeight - 16);
+  const sigY1 = Math.min(finalYMatrix + 12, pageHeight - 16);
+  drawSignatureBlock(doc, margin, pageWidth, sigY1);
 
-  doc.setFont("helvetica", "italic");
-  doc.setFontSize(7.5);
-  doc.setTextColor(100, 116, 139);
-  doc.text(
-    "Consolidado extraído desde FINANZAS CORE Tensacon · Departamento de Tesorería.",
+  // =========================================================================
+  // PÁGINA 2: ANÁLISIS GRÁFICO SEMANAL POR CONCEPTO (SVG / VECTORIAL NATIVO)
+  // =========================================================================
+  doc.addPage();
+
+  const headerBottomY2 = drawCorporateHeader(
+    doc,
     margin,
-    sigY
+    pageWidth,
+    "Departamento de Tesorería · Análisis Gráfico Semanal",
+    fechaEmision,
+    horaEmision
   );
 
-  // Línea de firma a la derecha
-  const sigLineW = 64;
-  const sigLineX = pageWidth - margin - sigLineW;
-  doc.setDrawColor(148, 163, 184);
-  doc.setLineWidth(0.35);
-  doc.line(sigLineX, sigY - 4.5, pageWidth - margin, sigY - 4.5);
-
+  const title2Y = headerBottomY2 + 5.5;
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(7.5);
+  doc.setFontSize(10.5);
   doc.setTextColor(15, 23, 42);
-  doc.text("Gerencia de Administración y Finanzas", pageWidth - margin, sigY, {
-    align: "right",
-  });
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(7);
-  doc.setTextColor(100, 116, 139);
-  doc.text("TENSACON S.A.", pageWidth - margin, sigY + 3.5, { align: "right" });
+  doc.text(
+    "EVOLUCIÓN Y COMPORTAMIENTO DE EGRESOS SEMANA A SEMANA POR ÍTEM",
+    margin,
+    title2Y
+  );
 
-  // Pie de página corporativo
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    `Período: ${formatDateCL(fechaInicioStr)} al ${formatDateCL(
+      fechaFinStr
+    )} | Filtro Banco: ${bancoLabel}`,
+    margin,
+    title2Y + 4
+  );
+
+  // B. Bloque Superior — Gráfico General de Barras Apiladas + Tendencia
+  const blockTopY = title2Y + 7;
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    "TOTAL EGRESOS SEMANALES Y COMPOSICIÓN POR CONCEPTO (4 SEMANAS)",
+    margin,
+    blockTopY
+  );
+
+  const chartBoxY = blockTopY + 2;
+  const chartBoxH = 54;
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.3);
+  doc.roundedRect(margin, chartBoxY, contentWidth, chartBoxH, 1.5, 1.5, "FD");
+
+  // Preparar top 6 conceptos + OTROS CONCEPTOS
+  const topConcepts = matrizFilas.slice(0, 6);
+  const otherConcepts = matrizFilas.slice(6);
+
+  interface StackedSeries {
+    label: string;
+    color: [number, number, number];
+    semanas: Record<string, number>;
+    total: number;
+  }
+
+  const seriesList: StackedSeries[] = topConcepts.map((c) => ({
+    label: c.categoria,
+    color: getConceptoColor(c.categoria),
+    semanas: c.semanas,
+    total: c.total,
+  }));
+
+  if (otherConcepts.length > 0) {
+    const otherSem: Record<string, number> = {};
+    semanas.forEach((s) => {
+      otherSem[s.id] = otherConcepts.reduce(
+        (acc, c) => acc + (c.semanas[s.id] || 0),
+        0
+      );
+    });
+    const otherTotal = otherConcepts.reduce((acc, c) => acc + c.total, 0);
+    if (otherTotal > 0) {
+      seriesList.push({
+        label: "OTROS CONCEPTOS",
+        color: [148, 163, 184],
+        semanas: otherSem,
+        total: otherTotal,
+      });
+    }
+  }
+
+  const plotX = margin + 15;
+  const plotY = chartBoxY + 7.5;
+  const plotW = 166;
+  const plotH = 38;
+
+  const maxSemTotal = Math.max(
+    1,
+    ...semanas.map((s) => totalesSemanales[s.id] || 0)
+  );
+  const yScaleMax = maxSemTotal * 1.15;
+
+  // Líneas de grilla horizontales
+  for (let i = 0; i <= 3; i++) {
+    const ratio = i / 3;
+    const gy = plotY + plotH - ratio * plotH;
+    doc.setDrawColor(241, 245, 249);
+    doc.setLineWidth(0.25);
+    doc.line(plotX, gy, plotX + plotW, gy);
+
+    const valAxis = yScaleMax * ratio;
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(6);
+    doc.setTextColor(100, 116, 139);
+    doc.text(formatMillones(valAxis, false), plotX - 2, gy + 1, {
+      align: "right",
+    });
+  }
+
+  // Eje X base
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.3);
+  doc.line(plotX, plotY + plotH, plotX + plotW, plotY + plotH);
+
+  // Dibujar 4 columnas apiladas
+  const slotW = plotW / 4;
+  const barW = 22;
+  const trendPoints: Array<{ x: number; y: number }> = [];
+
+  semanas.forEach((sem, sIdx) => {
+    const centerX = plotX + sIdx * slotW + slotW / 2;
+    const barX = centerX - barW / 2;
+    let currentBottomY = plotY + plotH;
+
+    seriesList.forEach((serie) => {
+      const val = serie.semanas[sem.id] || 0;
+      if (val <= 0) return;
+      const segH = (val / yScaleMax) * plotH;
+      const segY = currentBottomY - segH;
+
+      doc.setFillColor(...serie.color);
+      doc.rect(barX, segY, barW, segH, "F");
+
+      // Etiqueta interna si el segmento es suficientemente alto
+      if (segH >= 4.8) {
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(5.5);
+        doc.setTextColor(255, 255, 255);
+        doc.text(formatMillones(val, false), centerX, segY + segH / 2 + 1, {
+          align: "center",
+        });
+      }
+
+      currentBottomY = segY;
+    });
+
+    const semTotal = totalesSemanales[sem.id] || 0;
+    trendPoints.push({ x: centerX, y: currentBottomY });
+
+    // Etiqueta total semanal sobre cada barra
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.8);
+    doc.setTextColor(15, 23, 42);
+    doc.text(formatMillones(semTotal), centerX, currentBottomY - 2, {
+      align: "center",
+    });
+
+    // Etiqueta X (rango semanal)
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(sem.label, centerX, plotY + plotH + 4.5, { align: "center" });
+  });
+
+  // Curva / línea de tendencia sobre totales semanales
+  if (trendPoints.length > 1) {
+    doc.setDrawColor(224, 90, 16);
+    doc.setLineWidth(0.5);
+    for (let i = 0; i < trendPoints.length - 1; i++) {
+      doc.line(
+        trendPoints[i].x,
+        trendPoints[i].y,
+        trendPoints[i + 1].x,
+        trendPoints[i + 1].y
+      );
+    }
+    trendPoints.forEach((pt) => {
+      doc.setFillColor(255, 255, 255);
+      doc.setDrawColor(224, 90, 16);
+      doc.setLineWidth(0.5);
+      doc.circle(pt.x, pt.y, 1.1, "FD");
+    });
+  }
+
+  // Leyenda compacta al costado derecho
+  const legX = plotX + plotW + 8;
+  const legY = chartBoxY + 8;
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(6.8);
+  doc.setTextColor(100, 116, 139);
+  doc.text("COMPOSICIÓN (TOTAL 4 SEM.)", legX, legY);
+
+  seriesList.forEach((serie, idx) => {
+    const rowY = legY + 5.5 + idx * 5.6;
+    doc.setFillColor(...serie.color);
+    doc.roundedRect(legX, rowY - 2.3, 3, 3, 0.5, 0.5, "F");
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6);
+    doc.setTextColor(30, 41, 59);
+    doc.text(truncateText(serie.label, 25), legX + 4.5, rowY);
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6);
+    doc.setTextColor(100, 116, 139);
+    doc.text(formatMillones(serie.total), margin + contentWidth - 4, rowY, {
+      align: "right",
+    });
+  });
+
+  // C. Bloque Inferior — Grid de Mini-Gráficos por Ítem (Small Multiples 3x4 = 12 Tarjetas)
+  const gridTitleY = chartBoxY + chartBoxH + 5.5;
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    "COMPORTAMIENTO INDIVIDUAL POR CONCEPTO (ESCALA PROPIA POR ÍTEM)",
+    margin,
+    gridTitleY
+  );
+
+  const gridStartY = gridTitleY + 2;
+  const cols = 3;
+  const gapX = 3.5;
+  const gapY = 2.6;
+  const cardW = (contentWidth - gapX * (cols - 1)) / cols;
+  const cardH = 19.5;
+  const itemsToPlot = matrizFilas.slice(0, 12);
+  const shortDates = semanas.map((s) => s.label.slice(0, 5));
+
+  itemsToPlot.forEach((item, idx) => {
+    const colIdx = idx % cols;
+    const rowIdx = Math.floor(idx / cols);
+    const cardX = margin + colIdx * (cardW + gapX);
+    const cardY = gridStartY + rowIdx * (cardH + gapY);
+
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.28);
+    doc.roundedRect(cardX, cardY, cardW, cardH, 1.2, 1.2, "FD");
+
+    // Cabecera de la tarjeta
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(truncateText(item.categoria, 28), cardX + 2.8, cardY + 3.8);
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.8);
+    doc.setTextColor(224, 90, 16);
+    doc.text(formatMillones(item.total), cardX + cardW - 2.8, cardY + 3.8, {
+      align: "right",
+    });
+
+    // Mini-gráfico interno de 4 puntos/barras con escala propia
+    const mX = cardX + 7;
+    const mY = cardY + 7;
+    const mW = cardW - 14;
+    const mH = 8;
+
+    const vals = semanas.map((s) => item.semanas[s.id] || 0);
+    const maxItemVal = Math.max(1, ...vals);
+    const itemColor = getConceptoColor(item.categoria);
+
+    // Línea base
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.2);
+    doc.line(mX, mY + mH, mX + mW, mY + mH);
+
+    const pts: Array<{ x: number; y: number; val: number }> = [];
+    const stepX = mW / 3;
+
+    vals.forEach((v, i) => {
+      const px = mX + i * stepX;
+      const barMiniW = 6;
+      const barMiniH = v > 0 ? Math.max(0.8, (v / maxItemVal) * mH) : 0;
+      const py = mY + mH - barMiniH;
+
+      // Barra de fondo suave
+      if (barMiniH > 0) {
+        doc.setFillColor(241, 245, 249);
+        doc.rect(px - barMiniW / 2, py, barMiniW, barMiniH, "F");
+      }
+
+      pts.push({ x: px, y: py, val: v });
+    });
+
+    // Línea conectada
+    doc.setDrawColor(...itemColor);
+    doc.setLineWidth(0.45);
+    for (let i = 0; i < pts.length - 1; i++) {
+      doc.line(pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y);
+    }
+
+    // Puntos, montos abreviados arriba y fechas abajo
+    pts.forEach((pt, i) => {
+      doc.setFillColor(255, 255, 255);
+      doc.setDrawColor(...itemColor);
+      doc.setLineWidth(0.45);
+      doc.circle(pt.x, pt.y, 0.85, "FD");
+
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(5.3);
+      doc.setTextColor(51, 65, 85);
+      doc.text(formatMillones(pt.val, false), pt.x, pt.y - 1.3, {
+        align: "center",
+      });
+
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(5.2);
+      doc.setTextColor(100, 116, 139);
+      doc.text(shortDates[i], pt.x, cardY + cardH - 1.4, { align: "center" });
+    });
+  });
+
+  // D. Pie Institucional y Firma en Página 2
+  drawSignatureBlock(doc, margin, pageWidth, pageHeight - 14);
+
+  // Pie de página corporativo en todas las páginas (Página 1 de 2, Página 2 de 2)
   const totalPages = doc.getNumberOfPages();
   for (let i = 1; i <= totalPages; i++) {
     doc.setPage(i);
