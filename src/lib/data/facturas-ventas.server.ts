@@ -222,22 +222,26 @@ export function buildFacturasVentasResponse(
     if (rawRutSearch) {
       const cleanRutItem = item.rut_cliente.toLowerCase();
       const cleanReason = item.razon_social.toLowerCase();
+      const searchCleanFolio = rawRutSearch.replace(/\s+/g, "").replace(/^0+/, "");
+      const itemFolioClean = String(item.folio || "").trim().replace(/^0+/, "");
       const matchRut =
         cleanRutItem.includes(rawRutSearch) ||
         (rutFilter && item.rut_cliente.includes(rutFilter)) ||
-        cleanReason.includes(rawRutSearch);
+        cleanReason.includes(rawRutSearch) ||
+        (searchCleanFolio.length > 0 && itemFolioClean.includes(searchCleanFolio));
       if (!matchRut) return false;
     }
     if (folioFilter) {
-      const matchFolioPropio = String(item.folio).includes(folioFilter);
+      const fNorm = folioFilter.replace(/\s+/g, "").replace(/^0+/, "");
+      const matchFolioPropio = String(item.folio || "").trim().replace(/^0+/, "").includes(fNorm);
       const matchFolioRef =
         item.folio_docto_ref !== null &&
         item.folio_docto_ref !== undefined &&
-        String(item.folio_docto_ref).includes(folioFilter);
+        String(item.folio_docto_ref).trim().replace(/^0+/, "").includes(fNorm);
       const matchNcAsociada =
         item.nc_referenciada_folio !== null &&
         item.nc_referenciada_folio !== undefined &&
-        String(item.nc_referenciada_folio).includes(folioFilter);
+        String(item.nc_referenciada_folio).trim().replace(/^0+/, "").includes(fNorm);
       if (!matchFolioPropio && !matchFolioRef && !matchNcAsociada) {
         return false;
       }
@@ -423,6 +427,66 @@ export function mergeFacturasVentasWithLocalFallback(
   return { rawFacturas, pagosMap };
 }
 
+export async function fetchAllFacturasVentasAndPagosServer(supabase: any): Promise<{
+  facturasData: FacturaVenta[];
+  pagosData: Array<Record<string, unknown>> | null;
+}> {
+  const PAGE_SIZE = 1000;
+
+  const fetchAllFacturas = async (): Promise<FacturaVenta[]> => {
+    const all: FacturaVenta[] = [];
+    let from = 0;
+    while (true) {
+      const { data, error } = await supabase
+        .from("facturas_ventas")
+        .select("*, empresa_factoring_cliente(*)")
+        .neq("tipo_doc", 46)
+        .order("fecha_docto", { ascending: false })
+        .order("folio", { ascending: false })
+        .order("id", { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
+
+      if (error) {
+        throw new Error(`Error consultando facturas_ventas: ${error.message}`);
+      }
+      if (!data || data.length === 0) break;
+      all.push(...(data as FacturaVenta[]));
+      if (data.length < PAGE_SIZE) break;
+      from += PAGE_SIZE;
+    }
+    return all;
+  };
+
+  const fetchAllPagos = async (): Promise<Array<Record<string, unknown>> | null> => {
+    const all: Array<Record<string, unknown>> = [];
+    let from = 0;
+    while (true) {
+      const { data, error } = await supabase
+        .from("pagos_facturas")
+        .select("*")
+        .order("fecha_pago", { ascending: false })
+        .order("id", { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
+
+      if (error) {
+        return null;
+      }
+      if (!data || data.length === 0) break;
+      all.push(...(data as Array<Record<string, unknown>>));
+      if (data.length < PAGE_SIZE) break;
+      from += PAGE_SIZE;
+    }
+    return all;
+  };
+
+  const [facturasData, pagosData] = await Promise.all([
+    fetchAllFacturas(),
+    fetchAllPagos(),
+  ]);
+
+  return { facturasData, pagosData };
+}
+
 /**
  * Carga paginada de Facturas de Ventas ejecutando las consultas a Supabase en paralelo.
  */
@@ -431,31 +495,12 @@ export async function queryFacturasVentasServer(
 ): Promise<PaginatedFacturasResponse> {
   if (isServerSupabaseConfigured()) {
     const supabase = await createServerSupabaseClient();
-
-    const [facturasRes, pagosRes] = await Promise.all([
-      supabase
-        .from("facturas_ventas")
-        .select("*, empresa_factoring_cliente(*)")
-        .neq("tipo_doc", 46)
-        .order("fecha_docto", { ascending: false })
-        .order("folio", { ascending: false }),
-      supabase
-        .from("pagos_facturas")
-        .select("*")
-        .order("fecha_pago", { ascending: false }),
-    ]);
-
-    if (facturasRes.error) {
-      throw new Error(
-        `Error consultando facturas_ventas: ${facturasRes.error.message}`
-      );
-    }
+    const { facturasData, pagosData } =
+      await fetchAllFacturasVentasAndPagosServer(supabase);
 
     const { rawFacturas, pagosMap } = mergeFacturasVentasWithLocalFallback(
-      (facturasRes.data as FacturaVenta[]) || [],
-      !pagosRes.error && pagosRes.data
-        ? (pagosRes.data as Array<Record<string, unknown>>)
-        : null
+      facturasData,
+      pagosData
     );
 
     return buildFacturasVentasResponse(rawFacturas, pagosMap, params);
@@ -492,30 +537,12 @@ export async function queryFacturasVentasServer(
 export async function queryAllFacturasVentasResumenServer(): Promise<FacturaVenta[]> {
   if (isServerSupabaseConfigured()) {
     const supabase = await createServerSupabaseClient();
-    const [facturasRes, pagosRes] = await Promise.all([
-      supabase
-        .from("facturas_ventas")
-        .select("*, empresa_factoring_cliente(*)")
-        .neq("tipo_doc", 46)
-        .order("fecha_docto", { ascending: false })
-        .order("folio", { ascending: false }),
-      supabase
-        .from("pagos_facturas")
-        .select("*")
-        .order("fecha_pago", { ascending: false }),
-    ]);
-
-    if (facturasRes.error) {
-      throw new Error(
-        `Error consultando facturas_ventas: ${facturasRes.error.message}`
-      );
-    }
+    const { facturasData, pagosData } =
+      await fetchAllFacturasVentasAndPagosServer(supabase);
 
     const { rawFacturas, pagosMap } = mergeFacturasVentasWithLocalFallback(
-      (facturasRes.data as FacturaVenta[]) || [],
-      !pagosRes.error && pagosRes.data
-        ? (pagosRes.data as Array<Record<string, unknown>>)
-        : null
+      facturasData,
+      pagosData
     );
 
     return enrichFacturasVentasList(rawFacturas, pagosMap);

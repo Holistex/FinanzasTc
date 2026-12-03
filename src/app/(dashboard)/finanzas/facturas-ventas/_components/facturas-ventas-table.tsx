@@ -124,9 +124,28 @@ export function FacturasVentasTable({
     undefined
   );
 
-  // Estado y filtros para Pestaña 4: Resumen por Razón Social
+  // Estado y filtros para Pestaña 4: Resumen por Razón Social y caché completo para búsqueda instantánea
+  const [allFacturas, setAllFacturas] = useState<FacturaVenta[] | null>(null);
+  const [isLoadingAllFacturas, setIsLoadingAllFacturas] = useState<boolean>(true);
   const [resumenFacturas, setResumenFacturas] = useState<FacturaVenta[] | null>(null);
   const [isLoadingResumen, setIsLoadingResumen] = useState(false);
+
+  const refreshAllFacturas = async () => {
+    setIsLoadingAllFacturas(true);
+    try {
+      const all = await getFacturasVentasResumenAction();
+      setAllFacturas(all);
+      setResumenFacturas(all);
+    } catch {
+      // Silencioso: conserva response.data de SSR
+    } finally {
+      setIsLoadingAllFacturas(false);
+    }
+  };
+
+  useEffect(() => {
+    refreshAllFacturas();
+  }, []);
   const [resumenSearch, setResumenSearch] = useState("");
   const [isRazonDropdownOpen, setIsRazonDropdownOpen] = useState(false);
   const resumenComboboxRef = useRef<HTMLDivElement>(null);
@@ -216,6 +235,22 @@ export function FacturasVentasTable({
           : f
       ),
     }));
+    setAllFacturas((prev) =>
+      prev
+        ? prev.map((f) =>
+            f.id === facturaId
+              ? {
+                  ...f,
+                  on_proyecto: assignedOn,
+                  ...(nuevaFechaVencimiento
+                    ? { fecha_vencimiento: nuevaFechaVencimiento }
+                    : {}),
+                  ...(plazoDias ? { plazo_dias: plazoDias } : {}),
+                }
+              : f
+          )
+        : prev
+    );
     queryClient.invalidateQueries({ queryKey: ["facturas_ventas"] });
   };
 
@@ -226,6 +261,9 @@ export function FacturasVentasTable({
         f.id === facturaId ? { ...f, url_pdf: urlPdf } : f
       ),
     }));
+    setAllFacturas((prev) =>
+      prev ? prev.map((f) => (f.id === facturaId ? { ...f, url_pdf: urlPdf } : f)) : prev
+    );
     setResumenFacturas((prev) =>
       prev
         ? prev.map((f) => (f.id === facturaId ? { ...f, url_pdf: urlPdf } : f))
@@ -249,6 +287,20 @@ export function FacturasVentasTable({
             : f
         ),
       }));
+      setAllFacturas((prev) =>
+        prev
+          ? prev.map((f) =>
+              f.id === updatedFactura.id
+                ? {
+                    ...f,
+                    ...updatedFactura,
+                    empresa_factoring_cliente:
+                      updatedFactura.empresa_factoring_cliente ?? null,
+                  }
+                : f
+            )
+          : prev
+      );
     }
     queryClient.invalidateQueries({ queryKey: ["facturas_ventas"] });
     router.refresh();
@@ -483,26 +535,58 @@ export function FacturasVentasTable({
     });
   };
 
-  // Filtrado reactivo en memoria sobre response.data
+  // Filtrado reactivo en memoria sobre el historial completo (o response.data mientras carga)
   const facturasFiltradas = React.useMemo(() => {
-    return response.data.filter((item) => {
+    const classifyTab = (f: FacturaVenta): EstadoDeudaTab => {
+      if (Number(f.tipo_doc) === 61) return "FAC_NC";
+      const deuda =
+        f.deuda_cliente !== null && f.deuda_cliente !== undefined
+          ? Math.max(0, Number(f.deuda_cliente))
+          : Math.max(0, Number(f.monto_neto_saldo ?? f.monto_total ?? 0));
+      if (deuda > 0) return "PENDIENTES";
+      const hasPagosReales = Boolean(f.pagos_facturas && f.pagos_facturas.length > 0);
+      return hasPagosReales ? "PAGADAS" : "FAC_NC";
+    };
+
+    const hasSearch = Boolean(rut.trim() || folio.trim());
+    const sourceList =
+      hasSearch && allFacturas !== null
+        ? allFacturas.filter((item) => classifyTab(item) === estadoDeudaTab)
+        : response.data;
+
+    return sourceList.filter((item) => {
       if (rut.trim()) {
         const q = rut.toLowerCase().trim();
+        const qFolio = q.replace(/\s+/g, "").replace(/^0+/, "");
+        const itemFolioClean = String(item.folio || "")
+          .trim()
+          .replace(/^0+/, "");
         const matchRut = item.rut_cliente?.toLowerCase().includes(q);
         const matchRazon = item.razon_social?.toLowerCase().includes(q);
-        if (!matchRut && !matchRazon) return false;
+        const matchFolioEnTexto =
+          qFolio.length > 0 && itemFolioClean.includes(qFolio);
+        if (!matchRut && !matchRazon && !matchFolioEnTexto) return false;
       }
       if (folio.trim()) {
-        const f = folio.trim();
-        const matchFolioPropio = String(item.folio).includes(f);
+        const fNorm = folio.trim().replace(/\s+/g, "").replace(/^0+/, "");
+        const matchFolioPropio = String(item.folio || "")
+          .trim()
+          .replace(/^0+/, "")
+          .includes(fNorm);
         const matchFolioRef =
           item.folio_docto_ref !== null &&
           item.folio_docto_ref !== undefined &&
-          String(item.folio_docto_ref).includes(f);
+          String(item.folio_docto_ref)
+            .trim()
+            .replace(/^0+/, "")
+            .includes(fNorm);
         const matchNcAsociada =
           item.nc_referenciada_folio !== null &&
           item.nc_referenciada_folio !== undefined &&
-          String(item.nc_referenciada_folio).includes(f);
+          String(item.nc_referenciada_folio)
+            .trim()
+            .replace(/^0+/, "")
+            .includes(fNorm);
         if (!matchFolioPropio && !matchFolioRef && !matchNcAsociada) {
           return false;
         }
@@ -520,7 +604,18 @@ export function FacturasVentasTable({
       if (tipoDoc && tipoDoc !== "TODOS" && Number(item.tipo_doc) !== Number(tipoDoc)) return false;
       return true;
     });
-  }, [response.data, rut, folio, selectedOnFilter, fechaDesde, fechaHasta, gestionPago, tipoDoc]);
+  }, [
+    allFacturas,
+    response.data,
+    estadoDeudaTab,
+    rut,
+    folio,
+    selectedOnFilter,
+    fechaDesde,
+    fechaHasta,
+    gestionPago,
+    tipoDoc,
+  ]);
 
   // Texto descriptivo del filtro activo
   const filtroTexto = React.useMemo(() => {
@@ -1108,7 +1203,7 @@ export function FacturasVentasTable({
             type="text"
             value={rut}
             onChange={(e) => setRut(e.target.value)}
-            placeholder="RUT o Razón Social..."
+            placeholder="RUT, Razón Social o Folio..."
             className="w-full rounded border border-slate-300 bg-[#F8FAFC] pl-7 pr-2 py-1 text-xs text-[#0F172A] placeholder:text-slate-400 focus:bg-white focus:border-[#E05A10] focus:outline-none"
           />
         </div>
@@ -1284,11 +1379,18 @@ export function FacturasVentasTable({
                   colSpan={10}
                   className="py-8 text-center text-slate-500 text-xs"
                 >
-                  {estadoDeudaTab === "PAGADAS"
-                    ? "No hay facturas pagadas con ingreso real en tesorería (pagos_facturas) bajo los filtros actuales."
-                    : estadoDeudaTab === "FAC_NC"
-                    ? "No se encontraron Notas de Crédito ni facturas saldadas por neteo comercial."
-                    : "No se encontraron facturas con deuda pendiente."}
+                  {(rut.trim() || folio.trim()) && (isPending || isLoadingAllFacturas) ? (
+                    <span className="inline-flex items-center gap-2 text-slate-600 font-medium">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E05A10]" />
+                      Buscando en historial completo...
+                    </span>
+                  ) : estadoDeudaTab === "PAGADAS" ? (
+                    "No hay facturas pagadas con ingreso real en tesorería (pagos_facturas) bajo los filtros actuales."
+                  ) : estadoDeudaTab === "FAC_NC" ? (
+                    "No se encontraron Notas de Crédito ni facturas saldadas por neteo comercial."
+                  ) : (
+                    "No se encontraron facturas con deuda pendiente."
+                  )}
                 </td>
               </tr>
             ) : (

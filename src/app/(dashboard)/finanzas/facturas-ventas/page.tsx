@@ -6,6 +6,7 @@ import {
 import { readLocalDb } from "@/lib/supabase/local-fallback-db";
 import {
   buildFacturasVentasResponse,
+  fetchAllFacturasVentasAndPagosServer,
   mergeFacturasVentasWithLocalFallback,
 } from "@/lib/data/facturas-ventas.server";
 import {
@@ -33,17 +34,8 @@ async function loadInitialFacturasVentasPageData(): Promise<{
 
   if (isServerSupabaseConfigured()) {
     const supabase = await createServerSupabaseClient();
-    const [facturasRes, pagosRes, clientesRes, onRes] = await Promise.all([
-      supabase
-        .from("facturas_ventas")
-        .select("*, empresa_factoring_cliente(*)")
-        .neq("tipo_doc", 46)
-        .order("fecha_docto", { ascending: false })
-        .order("folio", { ascending: false }),
-      supabase
-        .from("pagos_facturas")
-        .select("*")
-        .order("fecha_pago", { ascending: false }),
+    const [{ facturasData, pagosData }, clientesRes, onRes] = await Promise.all([
+      fetchAllFacturasVentasAndPagosServer(supabase),
       supabase
         .from("empresa_factoring_cliente")
         .select("*")
@@ -54,17 +46,9 @@ async function loadInitialFacturasVentasPageData(): Promise<{
         .order("codigo_on", { ascending: true }),
     ]);
 
-    if (facturasRes.error) {
-      throw new Error(
-        `Error consultando facturas_ventas: ${facturasRes.error.message}`
-      );
-    }
-
     const { rawFacturas, pagosMap } = mergeFacturasVentasWithLocalFallback(
-      (facturasRes.data as FacturaVenta[]) || [],
-      !pagosRes.error && pagosRes.data
-        ? (pagosRes.data as Array<Record<string, unknown>>)
-        : null
+      facturasData,
+      pagosData
     );
 
     const initialFacturas = buildFacturasVentasResponse(rawFacturas, pagosMap, {
