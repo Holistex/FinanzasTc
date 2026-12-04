@@ -128,8 +128,7 @@ export function exportInformeDirectorioConsolidadoToPdf(
 ) {
   const ahora = new Date();
   const hoyISO = getSantiagoDateISO(ahora);
-  const { fecha: fechaCorte, hora: horaCorte, correlativo } =
-    formatFechaHoraSantiago(ahora);
+  const { fecha: fechaCorte } = formatFechaHoraSantiago(ahora);
 
   const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -413,65 +412,20 @@ export function exportInformeDirectorioConsolidadoToPdf(
   );
   doc.text(descLines, coverX, 74);
 
-  // Recuadro de Metadatos de Emisión (Izquierda) + Índice de Secciones (Derecha)
-  const metaY = 90;
-  const metaW = 104;
-  const metaH = 92;
-
-  doc.setFillColor(248, 250, 252);
-  doc.setDrawColor(203, 213, 225);
-  doc.setLineWidth(0.35);
-  doc.roundedRect(coverX, metaY, metaW, metaH, 2, 2, "FD");
-
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(8.5);
-  doc.setTextColor(15, 23, 42);
-  doc.text("METADATOS DE EMISIÓN", coverX + 6, metaY + 9);
-  doc.setDrawColor(226, 232, 240);
-  doc.line(coverX + 6, metaY + 12, coverX + metaW - 6, metaY + 12);
-
-  const metaItems = [
-    { label: "Código de Documento", value: `DIR-FIN-2026-${correlativo}` },
-    {
-      label: "Fecha y Hora de Corte",
-      value: `${fechaCorte}, ${horaCorte} hrs · Santiago de Chile`,
-    },
-    {
-      label: "Emitido por",
-      value: `${datos.emittedBy.nombre} (${datos.emittedBy.perfil})`,
-    },
-    {
-      label: "Clasificación",
-      value: "CONFIDENCIAL — USO EXCLUSIVO DIRECTORIO",
-    },
-  ];
-
-  metaItems.forEach((m, idx) => {
-    const iy = metaY + 21 + idx * 17;
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(7.2);
-    doc.setTextColor(100, 116, 139);
-    doc.text(m.label.toUpperCase(), coverX + 6, iy);
-
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(8.5);
-    doc.setTextColor(idx === 3 ? 224 : 15, idx === 3 ? 90 : 23, idx === 3 ? 16 : 42);
-    doc.text(truncateText(m.value, 44), coverX + 6, iy + 5.5);
-  });
-
-  // Tabla de Contenidos (Derecha)
-  const idxX = coverX + metaW + 8;
-  const idxW = coverW - metaW - 8;
+  // Bloque Central Único: Índice Expandido al 100% del Ancho
+  const idxY = 88;
+  const idxH = 92;
   doc.setFillColor(255, 255, 255);
   doc.setDrawColor(203, 213, 225);
-  doc.roundedRect(idxX, metaY, idxW, metaH, 2, 2, "FD");
+  doc.setLineWidth(0.35);
+  doc.roundedRect(coverX, idxY, coverW, idxH, 2, 2, "FD");
 
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(8.5);
+  doc.setFontSize(9);
   doc.setTextColor(15, 23, 42);
-  doc.text("ÍNDICE DE SECCIONES DEL INFORME DE FINANZAS", idxX + 6, metaY + 9);
+  doc.text("ÍNDICE DE SECCIONES DEL INFORME DE FINANZAS", coverX + 8, idxY + 10);
   doc.setDrawColor(226, 232, 240);
-  doc.line(idxX + 6, metaY + 12, idxX + idxW - 6, metaY + 12);
+  doc.line(coverX + 8, idxY + 13.5, coverX + coverW - 8, idxY + 13.5);
 
   const tocItems = [
     "1. Resumen Ejecutivo Global (Panorama Consolidado)",
@@ -484,19 +438,45 @@ export function exportInformeDirectorioConsolidadoToPdf(
   ];
 
   tocItems.forEach((item, idx) => {
-    const ty = metaY + 21 + idx * 9.8;
+    const ty = idxY + 23 + idx * 10.2;
     doc.setFillColor(255, 247, 237);
-    doc.circle(idxX + 8.5, ty - 1, 2.2, "F");
+    doc.circle(coverX + 11, ty - 1.1, 2.6, "F");
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(7.5);
+    doc.setFontSize(8);
     doc.setTextColor(224, 90, 16);
-    doc.text(String(idx + 1), idxX + 8.5, ty, { align: "center" });
+    doc.text(String(idx + 1), coverX + 11, ty, { align: "center" });
 
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(8.2);
+    doc.setFontSize(9.5);
     doc.setTextColor(30, 41, 59);
-    doc.text(item.replace(/^\d+\.\s*/, ""), idxX + 13.5, ty);
+    doc.text(item.replace(/^\d+\.\s*/, ""), coverX + 17.5, ty);
   });
+
+  // Nota Informativa de Emisión debajo del Índice (Solo Nombre, Sin Perfil)
+  const emisorNombreLimpio = String(datos.emittedBy.nombre || "")
+    .replace(/\s*\([^)]*\)\s*$/, "")
+    .trim();
+  const noteY = idxY + idxH + 7;
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8);
+  doc.setTextColor(100, 116, 139);
+  const labelEmisor = "Informe emitido por: ";
+  doc.text(labelEmisor, coverX, noteY);
+  const labelEmisorW = doc.getTextWidth(labelEmisor);
+
+  doc.setFont("helvetica", "bold");
+  doc.setTextColor(51, 65, 85);
+  doc.text(emisorNombreLimpio || "Usuario Sistema", coverX + labelEmisorW, noteY);
+
+  doc.setFont("helvetica", "normal");
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    `Fecha de emisión: ${fechaCorte} · Santiago de Chile`,
+    coverX + coverW,
+    noteY,
+    { align: "right" }
+  );
 
   // =========================================================================
   // PÁGINA 2: RESUMEN EJECUTIVO GLOBAL ("ONE-PAGE SNAPSHOT")
