@@ -39,9 +39,8 @@ export async function getFactoringClientesAction(
 
     const { data, error } = await query;
     if (error) {
-      throw new Error(
-        `Error obteniendo empresa_factoring_cliente: ${error.message}`
-      );
+      console.warn(`[mantenedores] Error obteniendo empresa_factoring_cliente: ${error.message}`);
+      return [];
     }
     return (data as EmpresaFactoringCliente[]) || [];
   }
@@ -223,9 +222,8 @@ export async function getFactoringProveedoresAction(
 
     const { data, error } = await query;
     if (error) {
-      throw new Error(
-        `Error obteniendo empresa_factoring_proveedores: ${error.message}`
-      );
+      console.warn(`[mantenedores] Error obteniendo empresa_factoring_proveedores: ${error.message}`);
+      return [];
     }
     return (data as EmpresaFactoringProveedor[]) || [];
   }

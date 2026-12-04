@@ -42,6 +42,7 @@ import {
   getFacturasVentasAction,
   getFacturasVentasResumenAction,
 } from "@/actions/facturas-ventas.actions";
+import { fetchFacturasVentasBrowser } from "@/lib/supabaseBrowserData";
 import {
   calculateDueDateInfo,
   cn,
@@ -134,10 +135,30 @@ export function FacturasVentasTable({
     setIsLoadingAllFacturas(true);
     try {
       const all = await getFacturasVentasResumenAction();
-      setAllFacturas(all);
-      setResumenFacturas(all);
+      if (all.length > 0) {
+        setAllFacturas(all);
+        setResumenFacturas(all);
+        return;
+      }
+      const browserRes = await fetchFacturasVentasBrowser();
+      if (browserRes) {
+        setAllFacturas(browserRes.allFacturas);
+        setResumenFacturas(browserRes.allFacturas);
+        if (response.data.length === 0) {
+          setResponse(browserRes.paginated);
+          queryClient.setQueryData(QUERY_KEYS.facturasVentas(1, 30), browserRes.paginated);
+        }
+      }
     } catch {
-      // Silencioso: conserva response.data de SSR
+      const browserRes = await fetchFacturasVentasBrowser().catch(() => null);
+      if (browserRes) {
+        setAllFacturas(browserRes.allFacturas);
+        setResumenFacturas(browserRes.allFacturas);
+        if (response.data.length === 0) {
+          setResponse(browserRes.paginated);
+          queryClient.setQueryData(QUERY_KEYS.facturasVentas(1, 30), browserRes.paginated);
+        }
+      }
     } finally {
       setIsLoadingAllFacturas(false);
     }

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useMemo, useTransition, useEffect } from "react";
+import { fetchCartolasTesoreriaBrowser } from "@/lib/supabaseBrowserData";
 import {
   Calendar,
   Clock,
@@ -150,6 +151,27 @@ export function PagosTesoreriaClient({
     setLineas(initialData.lineas);
     setTiposPago(initialData.tiposPago);
   }, [initialData]);
+
+  useEffect(() => {
+    if (initialData.lineas.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const browserData = await fetchCartolasTesoreriaBrowser();
+        if (browserData && active) {
+          setLineas(browserData.lineas);
+          if (browserData.tiposPago.length > 0) {
+            setTiposPago(browserData.tiposPago);
+          }
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialData.lineas.length]);
 
   // Filtros Superiores
   const [selectedMonth, setSelectedMonth] = useState<string>(() => {

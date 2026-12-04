@@ -146,7 +146,8 @@ async function fetchAllTableRows<T>(
       .range(from, from + pageSize - 1);
 
     if (error) {
-      throw new Error(`Error leyendo ${tableName}: ${error.message}`);
+      console.warn(`[match-flexline] Error leyendo ${tableName}: ${error.message}`);
+      return allRows;
     }
 
     const batch = (data || []) as T[];

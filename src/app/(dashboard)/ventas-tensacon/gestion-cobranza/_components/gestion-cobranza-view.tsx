@@ -3,6 +3,7 @@
 import React, { useState, useTransition, useMemo, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { SegmentedTabs } from "@/components/ui/SegmentedTabs";
+import { fetchCarteraCobranzaBrowser } from "@/lib/supabaseBrowserData";
 import {
   Search,
   Filter,
@@ -88,6 +89,33 @@ export function GestionCobranzaView({
     setLocalData(initialData);
     queryClient.setQueryData(QUERY_KEYS.gestionCobranza, initialData);
   }, [initialData, queryClient]);
+
+  useEffect(() => {
+    if (initialData.facturas.length > 0 || initialData.resumenSemanas.length > 0) {
+      return;
+    }
+    let active = true;
+    (async () => {
+      try {
+        const browserData = await fetchCarteraCobranzaBrowser();
+        if (browserData && active) {
+          setLocalData(browserData);
+          queryClient.setQueryData(QUERY_KEYS.gestionCobranza, browserData);
+          if (browserData.resumenSemanas.length > 0) {
+            setExpandedWeeks((prev) => ({
+              ...prev,
+              [browserData.resumenSemanas[0].semanaKey]: true,
+            }));
+          }
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialData.facturas.length, initialData.resumenSemanas.length, queryClient]);
   const data = cachedData ?? localData;
   const [activeTab, setActiveTab] = useState<TabCobranza>("CARTERA");
   const [isPending, startTransition] = useTransition();

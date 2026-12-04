@@ -3,6 +3,7 @@
 import React, { useState, useMemo, useRef, useTransition, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { fetchCartolasTesoreriaBrowser } from "@/lib/supabaseBrowserData";
 import { SegmentedTabs } from "@/components/ui/SegmentedTabs";
 import {
   Landmark,
@@ -242,6 +243,30 @@ export function CartolasBancariasClient({
     setCartolas(initialData.cartolas);
     setTiposPago(initialData.tiposPago);
   }, [initialData]);
+
+  useEffect(() => {
+    if (initialData.lineas.length > 0 || initialData.cartolas.length > 0) {
+      return;
+    }
+    let active = true;
+    (async () => {
+      try {
+        const browserData = await fetchCartolasTesoreriaBrowser();
+        if (browserData && active) {
+          setLineas(browserData.lineas);
+          setCartolas(browserData.cartolas);
+          if (browserData.tiposPago.length > 0) {
+            setTiposPago(browserData.tiposPago);
+          }
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialData.lineas.length, initialData.cartolas.length]);
 
   const handleResetFilters = () => {
     setSelectedRowIds([]);

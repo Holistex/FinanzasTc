@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { EventoPlataforma, TipoEventoPlataforma } from "@/types/database.types";
 import { cn } from "@/lib/utils";
+import { supabaseBrowser } from "@/lib/supabaseBrowser";
 
 const BANNER_STYLES: Record<
   TipoEventoPlataforma,
@@ -64,25 +65,57 @@ export function GlobalEventBanner({
 }: {
   eventos: EventoPlataforma[];
 }) {
+  const [localEventos, setLocalEventos] = useState<EventoPlataforma[]>(eventos);
   const [dismissedKeys, setDismissedKeys] = useState<Record<string, boolean>>({});
   const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setLocalEventos(eventos);
+  }, [eventos]);
+
+  useEffect(() => {
+    if (eventos.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const { data: sessionData } = await supabaseBrowser.auth.getSession();
+        if (!sessionData?.session) return;
+        const nowIso = new Date().toISOString();
+        const { data, error } = await supabaseBrowser
+          .from("eventos_plataforma")
+          .select("*")
+          .eq("activo", true)
+          .lte("fecha_inicio", nowIso)
+          .gte("fecha_fin", nowIso)
+          .order("created_at", { ascending: false });
+        if (!error && data && active) {
+          setLocalEventos(data as EventoPlataforma[]);
+        }
+      } catch {
+        // Silencioso en caso de falla de red
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [eventos.length]);
 
   useEffect(() => {
     setMounted(true);
     if (typeof window === "undefined") return;
     const initial: Record<string, boolean> = {};
-    for (const ev of eventos) {
+    for (const ev of localEventos) {
       const key = getDismissKey(ev);
       if (window.sessionStorage.getItem(key) === "1") {
         initial[key] = true;
       }
     }
     setDismissedKeys(initial);
-  }, [eventos]);
+  }, [localEventos]);
 
-  if (!mounted || eventos.length === 0) return null;
+  if (!mounted || localEventos.length === 0) return null;
 
-  const visibles = eventos.filter((ev) => !dismissedKeys[getDismissKey(ev)]);
+  const visibles = localEventos.filter((ev) => !dismissedKeys[getDismissKey(ev)]);
   if (visibles.length === 0) return null;
 
   const handleDismiss = (ev: EventoPlataforma) => {

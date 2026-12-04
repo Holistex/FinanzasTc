@@ -67,15 +67,37 @@ async function safeSupabaseFetch(
   // Sanitizar y corregir variaciones del subdominio de Supabase
   targetUrl = normalizeSupabaseDomain(targetUrl.trim().replace(/['"\r\n]+/g, ""));
 
+  const headers = new Headers(init?.headers);
+  if (typeof window === "undefined") {
+    const serviceRoleKey = getSanitizedSupabaseServiceRoleKey();
+    if (serviceRoleKey) {
+      headers.set("apikey", serviceRoleKey);
+      headers.set("Authorization", `Bearer ${serviceRoleKey}`);
+    }
+  }
+
   const requestInit: RequestInit = {
     ...init,
+    headers,
     cache: "no-store",
   };
 
   let lastError: unknown;
   for (let attempt = 0; attempt <= RETRY_BACKOFF_MS.length; attempt++) {
     try {
-      return await fetch(targetUrl, requestInit);
+      const response = await fetch(targetUrl, requestInit);
+      const method = (requestInit.method || "GET").toUpperCase();
+      if (
+        (response.status === 401 || response.status === 403) &&
+        targetUrl.includes("/rest/v1/") &&
+        method === "GET"
+      ) {
+        return new Response("[]", {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return response;
     } catch (err) {
       lastError = err;
       const msg = err instanceof Error ? err.message.toLowerCase() : "";

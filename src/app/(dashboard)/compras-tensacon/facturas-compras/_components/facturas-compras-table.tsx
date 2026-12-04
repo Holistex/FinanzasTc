@@ -7,6 +7,7 @@ import {
   paginateArray,
 } from "@/components/ui/TablePagination";
 import { SegmentedTabs } from "@/components/ui/SegmentedTabs";
+import { fetchFacturasComprasBrowser } from "@/lib/supabaseBrowserData";
 import {
   Search,
   Filter,
@@ -336,6 +337,27 @@ export function FacturasComprasTable({
   const [kpis, setKpis] = useState<ComprasKPIs>(initialKpis);
   const [neteos, setNeteos] = useState<NeteoCompra[]>(initialNeteos);
   const [facNcCount, setFacNcCount] = useState<number>(initialFacNcCount);
+
+  useEffect(() => {
+    if (initialData.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const browserRes = await fetchFacturasComprasBrowser();
+        if (browserRes && active) {
+          setData(browserRes.data);
+          setKpis(browserRes.kpis);
+          setNeteos(browserRes.neteos);
+          setFacNcCount(browserRes.facNcCount);
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialData.length]);
   const [isPending, startTransition] = useTransition();
   const [reversingFacturaId, setReversingFacturaId] = useState<string | null>(null);
 
