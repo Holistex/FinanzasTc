@@ -41,6 +41,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import { TensaconUserSession } from "@/lib/auth/session";
 import { logoutAction } from "@/actions/auth.actions";
+import { supabaseBrowser } from "@/lib/supabaseBrowser";
 import { hasPermission } from "@/lib/auth/permissions";
 import { prefetchRouteData } from "@/lib/prefetch-helpers";
 
@@ -238,6 +239,16 @@ export function DashboardSidebar({
       canEventos);
 
   const handleLogout = async () => {
+    try {
+      await supabaseBrowser.auth.signOut();
+    } catch {
+      // Fallback
+    }
+    try {
+      localStorage.removeItem("tensacon_user");
+    } catch {
+      // ignore
+    }
     try {
       await logoutAction();
     } catch {

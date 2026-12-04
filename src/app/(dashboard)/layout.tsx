@@ -2,6 +2,7 @@ import React from "react";
 import { DashboardSidebar } from "@/components/layout/dashboard-nav";
 import { SessionHeartbeat } from "@/components/layout/session-heartbeat";
 import { SessionTimeoutGuard } from "@/components/auth/SessionTimeoutGuard";
+import { SupabaseAuthSessionGuard } from "@/components/auth/SupabaseAuthSessionGuard";
 import { isServerSupabaseConfigured } from "@/lib/supabase/server";
 import { getServerUserSession } from "@/lib/auth/session";
 import { getEventosVigentesUsuarioAction } from "@/actions/eventos.actions";
@@ -26,6 +27,7 @@ export default async function DashboardLayout({
     <div className="flex flex-col lg:flex-row min-h-screen bg-[#F8FAFC] text-[#0F172A] overflow-x-hidden">
       {session && <SessionHeartbeat />}
       {session && <SessionTimeoutGuard />}
+      {session && <SupabaseAuthSessionGuard />}
       <DashboardSidebar
         isSupabaseLive={isSupabaseLive}
         userSession={session}

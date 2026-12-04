@@ -11,7 +11,11 @@ import {
   ShieldCheck,
   User,
 } from "lucide-react";
-import { loginUserAction } from "@/actions/auth.actions";
+import {
+  establecerSesionCookieAction,
+  sincronizarPasswordAuthSilenciosoAction,
+} from "@/actions/auth.actions";
+import { supabaseBrowser } from "@/lib/supabaseBrowser";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -45,17 +49,83 @@ export default function LoginPage() {
     setCargando(true);
 
     try {
-      const result = await loginUserAction(u, p);
+      // 1. Validar credenciales contra RPC segura verificar_login_finanzas
+      const { data: userRows, error: rpcError } = await supabaseBrowser.rpc(
+        "verificar_login_finanzas",
+        {
+          p_usuario: u,
+          p_password: p,
+        }
+      );
 
-      if (result.success) {
-        router.push("/bienvenida");
-        router.refresh();
+      if (rpcError || !userRows || userRows.length === 0) {
+        setErrorMsg("Usuario o contraseña incorrectos, o cuenta inactiva");
         return;
       }
 
-      setErrorMsg(
-        result.error || "Credenciales incorrectas o usuario inactivo en el sistema."
-      );
+      const userRecord = userRows[0];
+
+      // 2. Iniciar sesión silenciosamente en Supabase Auth (usuario@tensacon.local)
+      const cleanUsername = String(userRecord.usuario || u)
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]/g, "");
+      const technicalEmail = `${cleanUsername}@tensacon.local`;
+      const authPassword = p.length >= 6 ? p : `${p}__tc2026`;
+
+      let { error: signInError } =
+        await supabaseBrowser.auth.signInWithPassword({
+          email: technicalEmail,
+          password: authPassword,
+        });
+
+      if (signInError) {
+        // Primer ingreso tras actualización: registrar cuenta técnica silenciosa
+        const { error: signUpError } = await supabaseBrowser.auth.signUp({
+          email: technicalEmail,
+          password: authPassword,
+          options: {
+            data: {
+              usuario_sistema_id: userRecord.id,
+              usuario: userRecord.usuario,
+              nombre: userRecord.nombre,
+            },
+          },
+        });
+
+        if (signUpError && /already registered/i.test(signUpError.message)) {
+          // Si el admin cambió la clave en usuarios_sistema, sincronizar en Auth
+          await sincronizarPasswordAuthSilenciosoAction(
+            technicalEmail,
+            authPassword
+          );
+        }
+
+        const retryRes = await supabaseBrowser.auth.signInWithPassword({
+          email: technicalEmail,
+          password: authPassword,
+        });
+        signInError = retryRes.error;
+      }
+
+      if (signInError) {
+        setErrorMsg(
+          "No fue posible inicializar la sesión de seguridad. Intente nuevamente."
+        );
+        return;
+      }
+
+      // 3. Guardar sesión local y cookie tensacon_session
+      try {
+        localStorage.setItem("tensacon_user", JSON.stringify(userRecord));
+      } catch {
+        // ignore storage errors
+      }
+
+      await establecerSesionCookieAction(userRecord);
+
+      router.push("/bienvenida");
+      router.refresh();
     } catch {
       setErrorMsg("Ocurrió un error al intentar iniciar sesión. Por favor reintente.");
     } finally {

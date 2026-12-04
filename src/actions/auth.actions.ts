@@ -1,9 +1,12 @@
 "use server";
 
 import { cookies } from "next/headers";
+import { createClient as createSupabaseAdminClient } from "@supabase/supabase-js";
 import {
   isServerSupabaseConfigured,
   createServerSupabaseClient,
+  getSanitizedSupabaseUrl,
+  getSanitizedSupabaseServiceRoleKey,
 } from "@/lib/supabase/server";
 import { readLocalDb, writeLocalDb } from "@/lib/supabase/local-fallback-db";
 import {
@@ -214,6 +217,122 @@ export async function loginUserAction(
     success: true,
     user: matchedUser,
   };
+}
+
+/**
+ * Establece la cookie tensacon_session a partir del registro verificado por RPC
+ * y registra última conexión en usuarios_sistema.
+ */
+export async function establecerSesionCookieAction(userRecord: {
+  id: string;
+  nombre?: string;
+  usuario: string;
+  correo?: string | null;
+  perfil_id?: string | null;
+  tipo_perfil?: string | null;
+  perfil?: string | null;
+  permisos?: Record<string, string> | null;
+}): Promise<LoginResult> {
+  const perfilNombre = String(
+    userRecord.tipo_perfil || userRecord.perfil || "LECTOR"
+  )
+    .trim()
+    .toUpperCase();
+  const esAdmin = perfilNombre === "ADMINISTRADOR";
+  const perfilId = userRecord.perfil_id
+    ? String(userRecord.perfil_id)
+    : undefined;
+
+  let permisosMap: Record<string, string> = {};
+  if (esAdmin) {
+    permisosMap = { ...ALL_ADMIN_PERMISSIONS };
+  } else if (
+    userRecord.permisos &&
+    typeof userRecord.permisos === "object" &&
+    Object.keys(userRecord.permisos).length > 0
+  ) {
+    permisosMap = buildNormalizedPermisosMatrix(userRecord.permisos);
+  } else {
+    permisosMap = await getPermisosForPerfil(perfilId || perfilNombre);
+  }
+
+  const matchedUser: NonNullable<LoginResult["user"]> = {
+    id: String(userRecord.id),
+    nombre: String(userRecord.nombre || userRecord.usuario),
+    usuario: String(userRecord.usuario).replace(/^@+/, ""),
+    perfil: perfilNombre,
+    perfilId,
+    esAdmin,
+    permisos: permisosMap,
+  };
+
+  const ahora = new Date().toISOString();
+  if (isServerSupabaseConfigured()) {
+    try {
+      const supabase = await createServerSupabaseClient();
+      await supabase
+        .from("usuarios_sistema")
+        .update({
+          ultima_conexion: ahora,
+          ultimo_pulso: ahora,
+          sesion_activa: true,
+        })
+        .eq("id", matchedUser.id);
+    } catch {
+      // No bloquear el login
+    }
+  }
+
+  const cookieStore = await cookies();
+  cookieStore.set(
+    SESSION_COOKIE_NAME,
+    encodeURIComponent(JSON.stringify(matchedUser)),
+    {
+      path: "/",
+      maxAge: 60 * 60 * 24 * 7,
+      sameSite: "lax",
+      httpOnly: false,
+    }
+  );
+
+  return { success: true, user: matchedUser };
+}
+
+/**
+ * Sincroniza la contraseña en Supabase Auth si el administrador actualizó
+ * la clave en usuarios_sistema para una cuenta técnica ya existente.
+ */
+export async function sincronizarPasswordAuthSilenciosoAction(
+  technicalEmail: string,
+  newPassword: string
+): Promise<{ success: boolean }> {
+  try {
+    const serviceRoleKey = getSanitizedSupabaseServiceRoleKey();
+    if (!serviceRoleKey) return { success: false };
+
+    const adminClient = createSupabaseAdminClient(
+      getSanitizedSupabaseUrl(),
+      serviceRoleKey,
+      { auth: { persistSession: false, autoRefreshToken: false } }
+    );
+
+    const { data: listData } = await adminClient.auth.admin.listUsers({
+      page: 1,
+      perPage: 1000,
+    });
+    const targetUser = (listData?.users || []).find(
+      (u) => (u.email || "").toLowerCase() === technicalEmail.toLowerCase()
+    );
+    if (!targetUser) return { success: false };
+
+    const { error } = await adminClient.auth.admin.updateUserById(
+      targetUser.id,
+      { password: newPassword, email_confirm: true }
+    );
+    return { success: !error };
+  } catch {
+    return { success: false };
+  }
 }
 
 /**
