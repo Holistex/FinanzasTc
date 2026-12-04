@@ -120,7 +120,7 @@ function getConceptoColor(categoria: string): [number, number, number] {
 }
 
 // ============================================================================
-// GENERADOR PRINCIPAL DEL CUADERNILLO EJECUTIVO CONSOLIDADO
+// GENERADOR PRINCIPAL DEL INFORME EJECUTIVO CONSOLIDADO
 // ============================================================================
 
 export function exportInformeDirectorioConsolidadoToPdf(
@@ -469,7 +469,7 @@ export function exportInformeDirectorioConsolidadoToPdf(
   doc.setFont("helvetica", "bold");
   doc.setFontSize(8.5);
   doc.setTextColor(15, 23, 42);
-  doc.text("ÍNDICE DE SECCIONES DEL CUADERNILLO", idxX + 6, metaY + 9);
+  doc.text("ÍNDICE DE SECCIONES DEL INFORME DE FINANZAS", idxX + 6, metaY + 9);
   doc.setDrawColor(226, 232, 240);
   doc.line(idxX + 6, metaY + 12, idxX + idxW - 6, metaY + 12);
 
@@ -795,70 +795,118 @@ export function exportInformeDirectorioConsolidadoToPdf(
     { label: "ENTIDAD LÍDER", value: truncateText(entidadLiderFactoring, 24), color: [224, 90, 16] },
   ]);
 
-  // Gráfico Horizontal en Millones + Tabla Ranking
-  const fChartY = 53;
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(8.5);
-  doc.setTextColor(15, 23, 42);
-  doc.text("DISTRIBUCIÓN DE DEUDA POR ENTIDAD FACTORING (MILLONES $)", margin, fChartY);
+  // Gráfico Horizontal en Millones (Izquierda 46%) + Tabla Ranking (Derecha 52%) en 1 sola página
+  const fSectionY = 53;
+  const fLeftW = contentWidth * 0.46;
+  const fGapW = contentWidth * 0.02;
+  const fRightX = margin + fLeftW + fGapW;
+  const fRightW = contentWidth * 0.52;
 
-  const topFactoring = rankingFactoring.slice(0, 6);
-  const fBoxH = Math.max(28, topFactoring.length * 8 + 8);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    "DISTRIBUCIÓN DE DEUDA POR ENTIDAD FACTORING (MILLONES $)",
+    margin,
+    fSectionY
+  );
+  doc.text(
+    "RANKING CONSOLIDADO POR EMPRESA DE FACTORING",
+    fRightX,
+    fSectionY
+  );
+
+  const topFactoring = rankingFactoring.slice(0, 10);
+  const barStepY = 10.5;
+  const fBoxH = Math.max(40, topFactoring.length * barStepY + 10);
   doc.setFillColor(255, 255, 255);
   doc.setDrawColor(203, 213, 225);
-  doc.roundedRect(margin, fChartY + 2, contentWidth, fBoxH, 1.5, 1.5, "FD");
+  doc.roundedRect(margin, fSectionY + 2.5, fLeftW, fBoxH, 1.5, 1.5, "FD");
 
   const maxFactMonto = Math.max(1, ...topFactoring.map((r) => r.monto));
-  topFactoring.forEach((r, idx) => {
-    const ry = fChartY + 8 + idx * 8;
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(7);
-    doc.setTextColor(30, 41, 59);
-    doc.text(truncateText(r.entidad, 34), margin + 4, ry + 3);
+  const labelColW = 42;
+  const barMaxW = fLeftW - labelColW - 22;
 
-    const barMaxW = contentWidth - 105;
+  topFactoring.forEach((r, idx) => {
+    const ry = fSectionY + 9 + idx * barStepY;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.5);
+    doc.setTextColor(30, 41, 59);
+    doc.text(truncateText(r.entidad, 24), margin + 3.5, ry + 3);
+
     const bw = Math.max(2, (r.monto / maxFactMonto) * barMaxW);
     doc.setFillColor(124, 58, 237);
-    doc.roundedRect(margin + 72, ry - 0.5, bw, 4.5, 0.8, 0.8, "F");
+    doc.roundedRect(margin + labelColW, ry - 0.5, bw, 4.5, 0.8, 0.8, "F");
 
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(7);
+    doc.setFontSize(6.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(formatMillones(r.monto), margin + 74 + bw, ry + 3);
+    doc.text(formatMillones(r.monto), margin + labelColW + bw + 2, ry + 3);
   });
-
-  const factTableY = fChartY + fBoxH + 8;
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(8.5);
-  doc.setTextColor(15, 23, 42);
-  doc.text("RANKING CONSOLIDADO POR EMPRESA DE FACTORING", margin, factTableY);
 
   const factRows: RowInput[] =
     rankingFactoring.length === 0
-      ? [[{ content: "No hay documentos en factoring pendientes.", colSpan: 4, styles: { halign: "center" as const } }]]
-      : rankingFactoring.map((r, i) => [
-          `${i + 1}. ${r.entidad}`,
-          String(r.docs),
-          formatCLP(r.monto),
-          totalFactoringClientes > 0
-            ? `${((r.monto / totalFactoringClientes) * 100).toFixed(1).replace(".", ",")}%`
-            : "0,0%",
-        ]);
+      ? [
+          [
+            {
+              content: "No hay documentos en factoring pendientes.",
+              colSpan: 4,
+              styles: { halign: "center" as const },
+            },
+          ],
+        ]
+      : [
+          ...rankingFactoring.map((r, i) => [
+            `${i + 1}. ${r.entidad}`,
+            String(r.docs),
+            formatCLP(r.monto),
+            totalFactoringClientes > 0
+              ? `${((r.monto / totalFactoringClientes) * 100)
+                  .toFixed(1)
+                  .replace(".", ",")}%`
+              : "0,0%",
+          ]),
+          [
+            "TOTAL GENERAL",
+            `${factoringPendientes.length} docs`,
+            formatCLP(totalFactoringClientes),
+            "100,0%",
+          ],
+        ];
 
   autoTable(doc, {
-    startY: factTableY + 2.5,
-    margin: { left: margin, right: margin, top: headerReserveTop, bottom: footerReserveBottom },
-    head: [["EMPRESA FACTORING", "DOCUMENTOS", "MONTO PENDIENTE ($ CLP)", "% CARTERA"]],
+    startY: fSectionY + 2.5,
+    margin: {
+      left: fRightX,
+      right: margin,
+      top: headerReserveTop,
+      bottom: footerReserveBottom,
+    },
+    tableWidth: fRightW,
+    head: [["EMPRESA FACTORING", "DOCS", "MONTO ($ CLP)", "%"]],
     body: factRows,
     theme: "grid",
-    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 7.5 },
-    styles: { fontSize: 7.5, cellPadding: 2.2 },
+    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 7 },
+    styles: { fontSize: 6.9, cellPadding: 1.6 },
     columnStyles: {
-      1: { halign: "center" },
-      2: { halign: "right", fontStyle: "bold" },
-      3: { halign: "center" },
+      0: { cellWidth: fRightW - 56 },
+      1: { halign: "center", cellWidth: 16 },
+      2: { halign: "right", fontStyle: "bold", cellWidth: 26 },
+      3: { halign: "center", cellWidth: 14 },
     },
-    didDrawPage: () => markCurrentPageChapter("Capítulo 2 · Deuda Clientes Factoring"),
+    didParseCell: (hookData) => {
+      if (
+        rankingFactoring.length > 0 &&
+        hookData.section === "body" &&
+        hookData.row.index === factRows.length - 1
+      ) {
+        hookData.cell.styles.fillColor = [15, 23, 42];
+        hookData.cell.styles.textColor = [255, 255, 255];
+        hookData.cell.styles.fontStyle = "bold";
+      }
+    },
+    didDrawPage: () =>
+      markCurrentPageChapter("Capítulo 2 · Deuda Clientes Factoring"),
   });
 
   // =========================================================================
