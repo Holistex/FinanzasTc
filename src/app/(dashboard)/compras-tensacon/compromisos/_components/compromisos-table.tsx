@@ -21,8 +21,9 @@ import {
 import { CompromisoCompra, ModalidadCompromiso } from "@/types/database.types";
 import { SemanaOption, CompromisosComprasKPIs, getCompromisosComprasAction } from "@/actions/compras-historico-compromisos.actions";
 import { formatCLP, formatDateCL, formatRutDisplay } from "@/lib/utils";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { QUERY_KEYS } from "@/lib/prefetch-helpers";
+import { fetchCompromisosComprasBrowser } from "@/lib/supabaseBrowserModules";
 
 /**
  * Normaliza cualquier fecha (string ISO, YYYY-MM-DD o Date) a clave pura YYYY-MM-DD
@@ -64,10 +65,15 @@ export function CompromisosTable({
   semanasDisponibles,
   initialKpis,
 }: CompromisosTableProps) {
+  const queryClient = useQueryClient();
   // Caché dinámico de TanStack Query para render instantáneo (<1ms) y revalidación en segundo plano
   const { data: queryData } = useQuery({
     queryKey: QUERY_KEYS.compromisosCompras,
-    queryFn: () => getCompromisosComprasAction(),
+    queryFn: async () => {
+      const serverData = await getCompromisosComprasAction();
+      if (serverData.data.length > 0) return serverData;
+      return (await fetchCompromisosComprasBrowser()) ?? serverData;
+    },
     initialData: {
       data: initialData,
       semanasDisponibles,
@@ -76,6 +82,24 @@ export function CompromisosTable({
     },
     staleTime: 5 * 60 * 1000,
   });
+
+  useEffect(() => {
+    if (initialData.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const browserData = await fetchCompromisosComprasBrowser();
+        if (browserData && active) {
+          queryClient.setQueryData(QUERY_KEYS.compromisosCompras, browserData);
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialData.length, queryClient]);
 
   const data = queryData?.data ?? initialData;
   const activeSemanas = queryData?.semanasDisponibles ?? semanasDisponibles;

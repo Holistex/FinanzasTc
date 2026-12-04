@@ -45,6 +45,7 @@ import {
   parseExcelDate,
 } from "@/lib/match-flexline-utils";
 import { formatCLP, formatDateCL, cn } from "@/lib/utils";
+import { fetchMatchFlexlineBrowser } from "@/lib/supabaseBrowserModules";
 
 type TabMatchFlexline = "FALTANTES" | "CORRECTAS" | "MAL_INGRESADAS";
 
@@ -138,6 +139,26 @@ export function MatchFlexlineClient({
   useEffect(() => {
     setData(initialData);
   }, [initialData]);
+
+  useEffect(() => {
+    if (initialData.kpis.totalDocumentosSii > 0 || initialData.totalFlexlineRows > 0) {
+      return;
+    }
+    let active = true;
+    (async () => {
+      try {
+        const browserData = await fetchMatchFlexlineBrowser();
+        if (browserData && active) {
+          setData(browserData);
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialData.kpis.totalDocumentosSii, initialData.totalFlexlineRows]);
 
   const [activeTab, setActiveTab] = useState<TabMatchFlexline>("FALTANTES");
   const [search, setSearch] = useState("");

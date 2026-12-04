@@ -35,6 +35,7 @@ import {
   reversarPagoCompraAction,
 } from "@/actions/compras-historico-compromisos.actions";
 import { TensaconUserSession } from "@/lib/auth/session";
+import { fetchHistoricoPagosComprasBrowser } from "@/lib/supabaseBrowserModules";
 import { formatCLP, formatDateCL, formatRutDisplay, toDateOnlyString } from "@/lib/utils";
 
 interface HistoricoPagosTableProps {
@@ -56,6 +57,25 @@ export function HistoricoPagosTable({
 
   const [data, setData] = useState<PagoCompraHistorico[]>(initialData);
   const [kpis, setKpis] = useState<HistoricoPagosKPIs>(initialKpis);
+
+  useEffect(() => {
+    if (initialData.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const browserRes = await fetchHistoricoPagosComprasBrowser();
+        if (browserRes && active) {
+          setData(browserRes.data);
+          setKpis(browserRes.kpis);
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialData.length]);
   const [pagoToReverse, setPagoToReverse] = useState<PagoCompraHistorico | null>(null);
   const [isReversing, setIsReversing] = useState(false);
   const [reverseError, setReverseError] = useState<string | null>(null);

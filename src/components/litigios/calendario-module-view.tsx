@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useMemo, useTransition } from "react";
+import React, { useState, useMemo, useTransition, useEffect } from "react";
+import { fetchCalendarioLitigiosBrowser } from "@/lib/supabaseBrowserModules";
 import Link from "next/link";
 import {
   CalendarDays,
@@ -80,6 +81,25 @@ export function CalendarioModuleView({
     items: EventoCalendarioLitigio[];
     kpis: CalendarioLitigiosKpis;
   }>({ items: initialItems, kpis: initialKpis });
+
+  useEffect(() => {
+    if (initialItems.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const browserRes = await fetchCalendarioLitigiosBrowser();
+        if (browserRes && active) {
+          queryClient.setQueryData(QUERY_KEYS.litigiosCalendario, browserRes);
+          setLocalData(browserRes);
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialItems.length, queryClient]);
 
   const items = queryData?.items ?? localData.items;
   const kpis = queryData?.kpis ?? localData.kpis;

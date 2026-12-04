@@ -163,6 +163,14 @@ export function PagosTesoreriaClient({
           if (browserData.tiposPago.length > 0) {
             setTiposPago(browserData.tiposPago);
           }
+          const fechas = browserData.lineas
+            .map((l) => normalizarFechaISO(l.fecha))
+            .filter(Boolean)
+            .sort();
+          const ultima = fechas[fechas.length - 1];
+          if (ultima && ultima.length >= 7) {
+            setSelectedMonth(ultima.slice(0, 7));
+          }
         }
       } catch {
         // Silencioso

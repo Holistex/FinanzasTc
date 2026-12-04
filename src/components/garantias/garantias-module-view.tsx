@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useTransition, useMemo, useEffect } from "react";
+import { fetchGarantiasBrowser } from "@/lib/supabaseBrowserData";
 import {
   TablePagination,
   GLOBAL_PAGE_SIZE,
@@ -198,6 +199,25 @@ export function GarantiasModuleView({
     items: GarantiaItemWithRelations[];
     kpis: GarantiasKpiSummary;
   }>({ items: initialItems, kpis: initialKpis });
+
+  useEffect(() => {
+    if (initialItems.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const browserRes = await fetchGarantiasBrowser(tipo);
+        if (browserRes && active) {
+          setLocalData(browserRes);
+          queryClient.setQueryData(queryKey, browserRes);
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialItems.length, tipo, queryClient, queryKey]);
 
   const items = queryData?.items ?? localData.items;
   const kpis = queryData?.kpis ?? localData.kpis;

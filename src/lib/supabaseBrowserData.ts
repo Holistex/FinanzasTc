@@ -1,4 +1,5 @@
 import { supabaseBrowser } from "@/lib/supabaseBrowser";
+import { fetchAllAuthenticated } from "@/lib/fetchAllAuthenticated";
 import {
   buildFacturasVentasResponse,
   enrichFacturasVentasList,
@@ -7,19 +8,39 @@ import {
   buildCarteraCobranzaData,
   type CarteraCobranzaData,
 } from "@/lib/data/gestion-cobranza.shared";
+import {
+  buildDeudaProveedoresResponse,
+  type DeudaProveedoresResponse,
+} from "@/lib/data/deuda-proveedores.shared";
+import {
+  calculateEstadoGarantia,
+  computeGarantiasKpis,
+} from "@/lib/garantias-utils";
+import { esEmpresaRelacionada } from "@/lib/utils";
 import type {
+  BoletaGarantia,
   CartolaBancaria,
   CartolaLinea,
+  ChequeCompra,
+  CondicionPago,
+  EmpresaConfirming,
+  EmpresaFactoringProveedor,
   EstadoFacturaCompra,
   FacturaCompra,
   FacturaVenta,
+  GarantiaItemWithRelations,
+  GarantiasKpiSummary,
   GestionCobranza,
+  GestionGarantia,
+  MantenedorColaborador,
+  MantenedorON,
   MantenedorTipoPago,
   ModalidadPermiso,
   NeteoCompra,
   PagoFactura,
   PaginatedFacturasResponse,
   PerfilUsuario,
+  PolizaGarantia,
   UsuarioSistema,
 } from "@/types/database.types";
 import type { CartolasTesoreriaResponse } from "@/actions/tesoreria.actions";
@@ -38,36 +59,23 @@ export async function hasBrowserAuthSession(): Promise<boolean> {
 }
 
 /**
- * Lectura paginada desde el navegador usando el JWT autenticado de supabaseBrowser.
+ * Lectura paginada (>1.000 filas) delegada a fetchAllAuthenticated.
  */
 export async function fetchAllBrowserRows<T>(
   tableName: string,
   selectColumns = "*",
   orders: Array<{ column: string; ascending?: boolean }> = []
 ): Promise<T[]> {
-  if (!(await hasBrowserAuthSession())) return [];
-
-  const PAGE_SIZE = 1000;
-  const all: T[] = [];
-  let from = 0;
-
-  while (true) {
-    let query = supabaseBrowser.from(tableName).select(selectColumns);
-    for (const o of orders) {
-      query = query.order(o.column, { ascending: o.ascending ?? true });
-    }
-    const { data, error } = await query.range(from, from + PAGE_SIZE - 1);
-    if (error || !data || data.length === 0) break;
-    all.push(...(data as T[]));
-    if (data.length < PAGE_SIZE) break;
-    from += PAGE_SIZE;
-  }
-
-  return all;
+  const firstOrder = orders[0];
+  return fetchAllAuthenticated<T>(tableName, {
+    select: selectColumns,
+    orderBy: firstOrder ? firstOrder.column : null,
+    ascending: firstOrder?.ascending ?? true,
+  });
 }
 
 /**
- * Carga completa de Facturas de Ventas y Pagos desde supabaseBrowser (JWT authenticated).
+ * Carga completa (>1.000 filas) de Facturas de Ventas y Pagos desde supabaseBrowser (JWT authenticated).
  */
 export async function fetchFacturasVentasBrowser(): Promise<{
   allFacturas: FacturaVenta[];
@@ -75,48 +83,18 @@ export async function fetchFacturasVentasBrowser(): Promise<{
 } | null> {
   if (!(await hasBrowserAuthSession())) return null;
 
-  const PAGE_SIZE = 1000;
-
-  const fetchFacturas = async (): Promise<FacturaVenta[]> => {
-    const all: FacturaVenta[] = [];
-    let from = 0;
-    while (true) {
-      const { data, error } = await supabaseBrowser
-        .from("facturas_ventas")
-        .select("*, empresa_factoring_cliente(*)")
-        .neq("tipo_doc", 46)
-        .order("fecha_docto", { ascending: false })
-        .order("folio", { ascending: false })
-        .order("id", { ascending: true })
-        .range(from, from + PAGE_SIZE - 1);
-      if (error || !data || data.length === 0) break;
-      all.push(...(data as FacturaVenta[]));
-      if (data.length < PAGE_SIZE) break;
-      from += PAGE_SIZE;
-    }
-    return all;
-  };
-
-  const fetchPagos = async (): Promise<Array<Record<string, unknown>>> => {
-    const all: Array<Record<string, unknown>> = [];
-    let from = 0;
-    while (true) {
-      const { data, error } = await supabaseBrowser
-        .from("pagos_facturas")
-        .select("*")
-        .order("id", { ascending: true })
-        .range(from, from + PAGE_SIZE - 1);
-      if (error || !data || data.length === 0) break;
-      all.push(...(data as Array<Record<string, unknown>>));
-      if (data.length < PAGE_SIZE) break;
-      from += PAGE_SIZE;
-    }
-    return all;
-  };
-
   const [rawFacturas, rawPagos] = await Promise.all([
-    fetchFacturas(),
-    fetchPagos(),
+    fetchAllAuthenticated<FacturaVenta>("facturas_ventas", {
+      select: "*, empresa_factoring_cliente(*)",
+      orderBy: "fecha_docto",
+      ascending: false,
+      filters: (q) => q.neq("tipo_doc", 46).order("folio", { ascending: false }).order("id", { ascending: true }),
+    }),
+    fetchAllAuthenticated<Record<string, unknown>>("pagos_facturas", {
+      select: "*",
+      orderBy: "id",
+      ascending: true,
+    }),
   ]);
 
   if (rawFacturas.length === 0) return null;
@@ -148,24 +126,28 @@ export async function fetchFacturasVentasBrowser(): Promise<{
 }
 
 /**
- * Carga completa de Cartera de Cobranza desde supabaseBrowser (JWT authenticated).
+ * Carga completa (>1.000 filas) de Cartera de Cobranza desde supabaseBrowser (JWT authenticated).
  */
 export async function fetchCarteraCobranzaBrowser(): Promise<CarteraCobranzaData | null> {
   if (!(await hasBrowserAuthSession())) return null;
 
   const [facturasRes, pagosRes, gestionesRes] = await Promise.all([
-    fetchAllBrowserRows<FacturaVenta>(
-      "facturas_ventas",
-      "*, empresa_factoring_cliente(*)",
-      [
-        { column: "fecha_docto", ascending: false },
-        { column: "folio", ascending: false },
-      ]
-    ),
-    fetchAllBrowserRows<Record<string, unknown>>("pagos_facturas", "*"),
-    fetchAllBrowserRows<GestionCobranza>("gestiones_cobranza", "*", [
-      { column: "created_at", ascending: false },
-    ]),
+    fetchAllAuthenticated<FacturaVenta>("facturas_ventas", {
+      select: "*, empresa_factoring_cliente(*)",
+      orderBy: "fecha_docto",
+      ascending: false,
+      filters: (q) => q.neq("tipo_doc", 46).order("folio", { ascending: false }),
+    }),
+    fetchAllAuthenticated<Record<string, unknown>>("pagos_facturas", {
+      select: "*",
+      orderBy: "id",
+      ascending: true,
+    }),
+    fetchAllAuthenticated<GestionCobranza>("gestiones_cobranza", {
+      select: "*",
+      orderBy: "created_at",
+      ascending: false,
+    }),
   ]);
 
   const allFacturas = facturasRes.filter((f) => Number(f.tipo_doc) !== 46);
@@ -200,22 +182,28 @@ export async function fetchCarteraCobranzaBrowser(): Promise<CarteraCobranzaData
 }
 
 /**
- * Carga completa de Cartolas y Líneas de Tesorería desde supabaseBrowser (JWT authenticated).
+ * Carga completa (>1.000 filas) de Cartolas y Líneas de Tesorería desde supabaseBrowser (JWT authenticated).
  */
 export async function fetchCartolasTesoreriaBrowser(): Promise<CartolasTesoreriaResponse | null> {
   if (!(await hasBrowserAuthSession())) return null;
 
   const [lineas, cartolas, tiposPago] = await Promise.all([
-    fetchAllBrowserRows<CartolaLinea>("cartolas_lineas", "*", [
-      { column: "fecha", ascending: false },
-      { column: "created_at", ascending: false },
-    ]),
-    fetchAllBrowserRows<CartolaBancaria>("cartolas_bancarias", "*", [
-      { column: "created_at", ascending: false },
-    ]),
-    fetchAllBrowserRows<MantenedorTipoPago>("tesoreria_tipos_pago", "*", [
-      { column: "nombre", ascending: true },
-    ]),
+    fetchAllAuthenticated<CartolaLinea>("cartolas_lineas", {
+      select: "*",
+      orderBy: "fecha",
+      ascending: false,
+      filters: (q) => q.order("created_at", { ascending: false }),
+    }),
+    fetchAllAuthenticated<CartolaBancaria>("cartolas_bancarias", {
+      select: "*",
+      orderBy: "created_at",
+      ascending: false,
+    }),
+    fetchAllAuthenticated<MantenedorTipoPago>("mantenedor_tipos_pago", {
+      select: "*",
+      orderBy: "nombre",
+      ascending: true,
+    }),
   ]);
 
   if (lineas.length === 0 && cartolas.length === 0) return null;
@@ -244,86 +232,415 @@ export async function fetchCartolasTesoreriaBrowser(): Promise<CartolasTesoreria
 }
 
 /**
- * Carga de Facturas de Compras desde supabaseBrowser (JWT authenticated) como respaldo cuando SSR llega vacío.
+ * Carga completa (>1.000 filas) de Facturas de Compras desde supabaseBrowser (JWT authenticated)
+ * replicando el cálculo exacto de KPIs, neteos, cheques y pestañas.
  */
 export async function fetchFacturasComprasBrowser(): Promise<{
   data: FacturaCompra[];
   kpis: ComprasKPIs;
   neteos: NeteoCompra[];
   facNcCount: number;
+  factoringProveedores: EmpresaFactoringProveedor[];
+  empresasConfirming: EmpresaConfirming[];
+  colaboradores: MantenedorColaborador[];
+  catalogoOn: MantenedorON[];
 } | null> {
   if (!(await hasBrowserAuthSession())) return null;
 
-  const [rawCompras, rawNeteos] = await Promise.all([
-    fetchAllBrowserRows<Record<string, unknown>>("facturas_compras", "*", [
-      { column: "fecha_docto", ascending: false },
-      { column: "id", ascending: true },
-    ]),
-    fetchAllBrowserRows<NeteoCompra>("neteos_compras", "*", [
-      { column: "created_at", ascending: false },
-    ]),
+  const [
+    rawRows,
+    rawNeteos,
+    rawCheques,
+    factoringProveedores,
+    empresasConfirming,
+    colaboradores,
+    catalogoOn,
+  ] = await Promise.all([
+    fetchAllAuthenticated<Record<string, unknown>>("facturas_compras", {
+      select: "*",
+      orderBy: "fecha_docto",
+      ascending: false,
+      filters: (q) => q.order("id", { ascending: true }),
+    }),
+    fetchAllAuthenticated<NeteoCompra>("neteos_compras", {
+      select: "*",
+      orderBy: "id",
+      ascending: true,
+    }),
+    fetchAllAuthenticated<ChequeCompra>("cheques_compras", {
+      select: "*",
+      orderBy: "id",
+      ascending: true,
+    }),
+    fetchAllAuthenticated<EmpresaFactoringProveedor>("empresa_factoring_proveedores", {
+      select: "*",
+      orderBy: "razon_social",
+      ascending: true,
+    }),
+    fetchAllAuthenticated<EmpresaConfirming>("empresa_confirming", {
+      select: "*",
+      orderBy: "razon_social",
+      ascending: true,
+    }),
+    fetchAllAuthenticated<MantenedorColaborador>("mantenedor_colaboradores", {
+      select: "*",
+      orderBy: "nombre",
+      ascending: true,
+    }),
+    fetchAllAuthenticated<MantenedorON>("mantenedor_on", {
+      select: "*",
+      orderBy: "codigo_on",
+      ascending: true,
+    }),
   ]);
 
-  if (rawCompras.length === 0) return null;
+  if (rawRows.length === 0) return null;
 
-  const data: FacturaCompra[] = rawCompras.map((r) => {
+  const factoringMap = new Map(factoringProveedores.map((p) => [String(p.id), p]));
+  const confirmingMap = new Map(empresasConfirming.map((c) => [String(c.id), c]));
+  const colabMap = new Map(colaboradores.map((c) => [String(c.id), c]));
+
+  const data: FacturaCompra[] = rawRows.map((r) => {
+    const rawEstado = String(r.estado || "").toUpperCase();
+    const rawModPago = String(r.modalidad_pago || "").toUpperCase();
+    const rawMod = String(r.modalidad || "").toUpperCase();
+
+    let estadoFinal: EstadoFacturaCompra = (r.estado as EstadoFacturaCompra) || "DEUDA_PROVEEDOR";
+    if (rawEstado === "FACTORING" || rawModPago === "FACTORING" || rawMod === "FACTORING") {
+      estadoFinal = "FACTORING";
+    } else if (rawEstado === "CONFIRMING" || rawModPago === "CONFIRMING" || rawMod === "CONFIRMING") {
+      estadoFinal = "CONFIRMING";
+    } else if (rawEstado === "CHEQUE" || rawModPago === "CHEQUE" || rawMod === "CHEQUE") {
+      estadoFinal = "CHEQUE";
+    } else if (rawEstado === "COMPRA_TC" || rawModPago === "COMPRA_TC" || rawMod === "COMPRA_TC") {
+      estadoFinal = "COMPRA_TC";
+    } else if (rawEstado === "NETEO_NC" || rawModPago === "NETEO_NC" || rawMod === "NETEO_NC") {
+      estadoFinal = "NETEO_NC";
+    } else if (rawEstado === "PAGADA" || rawModPago === "PAGADA" || rawMod === "PAGADA") {
+      estadoFinal = "PAGADA";
+    }
+
+    const factId = r.factoring_id
+      ? String(r.factoring_id)
+      : r.factoring_proveedor_id
+      ? String(r.factoring_proveedor_id)
+      : null;
+    const confId = r.confirming_id ? String(r.confirming_id) : null;
+    const colabId = r.colaborador_id ? String(r.colaborador_id) : null;
     const montoTotal = Number(r.monto_total || 0);
-    const saldoRaw = r.saldo_pendiente ?? r.monto_neto_saldo ?? montoTotal;
-    const estado = (String(r.estado || "DEUDA_PROVEEDOR").toUpperCase()) as EstadoFacturaCompra;
+    const condPago =
+      (r.condicion_pago as CondicionPago) || (r.deuda_proveedor === 0 ? "CONTADO" : "CREDITO");
+    const sp = r.saldo_pendiente;
+    const ms = r.monto_saldo;
+    const saldoCalculadoBase =
+      condPago === "CONTADO" || estadoFinal === "COMPRA_TC" || estadoFinal === "PAGADA"
+        ? 0
+        : Number(
+            sp !== null &&
+              sp !== undefined &&
+              !(Number(sp) === 0 && Number(ms ?? montoTotal) > 0)
+              ? sp
+              : (ms ?? montoTotal)
+          );
+
     return {
-      ...(r as unknown as FacturaCompra),
       id: String(r.id),
       nro: Number(r.nro || 0),
       tipo_doc: Number(r.tipo_doc || 33),
+      tipo_compra: r.tipo_compra ? String(r.tipo_compra) : null,
+      rut_proveedor: String(r.rut_proveedor || ""),
+      razon_social: String(r.razon_social || ""),
       folio: Number(r.folio || 0),
+      fecha_docto: String(r.fecha_docto || ""),
+      fecha_vencimiento: String(r.fecha_vencimiento || ""),
+      fecha_recepcion: r.fecha_recepcion ? String(r.fecha_recepcion) : null,
+      fecha_acuse_recibo: r.fecha_acuse_recibo ? String(r.fecha_acuse_recibo) : null,
+      condicion_pago: condPago,
       monto_total: montoTotal,
-      saldo_pendiente: Math.max(0, Number(saldoRaw)),
-      estado,
+      saldo_pendiente: saldoCalculadoBase,
+      monto_saldo: saldoCalculadoBase,
+      deuda_proveedor:
+        condPago === "CONTADO" || estadoFinal === "COMPRA_TC"
+          ? 0
+          : Number(r.deuda_proveedor ?? saldoCalculadoBase),
+      estado: estadoFinal,
+      modalidad_pago: (r.modalidad_pago as string) || (r.modalidad as string) || estadoFinal,
+      modalidad: (r.modalidad as string) || (r.modalidad_pago as string) || estadoFinal,
+      factoring_id: factId,
+      factoring_proveedor_id: factId,
+      empresa_factoring_proveedor: factId ? factoringMap.get(factId) || null : null,
+      confirming_id: confId,
+      empresa_confirming: confId ? confirmingMap.get(confId) || null : null,
+      numero_cheque: r.numero_cheque ? String(r.numero_cheque) : null,
+      fecha_vencimiento_cheque: r.fecha_vencimiento_cheque ? String(r.fecha_vencimiento_cheque) : null,
+      banco_emisor: r.banco_emisor ? String(r.banco_emisor) : null,
+      colaborador_id: colabId,
+      colaborador: colabId ? colabMap.get(colabId) || null : null,
+      on_proyecto: r.on_proyecto ? String(r.on_proyecto) : null,
+      observacion_tc: r.observacion_tc ? String(r.observacion_tc) : null,
+      periodo_libro: r.periodo_libro ? String(r.periodo_libro) : null,
+      created_at: String(r.created_at || ""),
+      updated_at: r.updated_at ? String(r.updated_at) : undefined,
     };
   });
 
-  const kpis: ComprasKPIs = {
-    totalCompras: 0,
-    totalDeudaProveedor: 0,
-    totalFactoring: 0,
-    totalConfirming: 0,
-    totalCheque: 0,
-    totalNeteoNC: 0,
-    cantidadTotal: data.length,
-    cantidadDeudaProveedor: 0,
-    cantidadFactoring: 0,
-    cantidadConfirming: 0,
-    cantidadCheque: 0,
-  };
+  const compraMap = new Map(data.map((f) => [f.id, f]));
+  const enrichedNeteos: NeteoCompra[] = rawNeteos.map((n) => {
+    const f = compraMap.get(n.factura_id);
+    const nc = compraMap.get(n.nota_credito_id);
+    return {
+      ...n,
+      factura_folio: f?.folio ?? n.factura_folio,
+      nota_credito_folio: nc?.folio ?? n.nota_credito_folio,
+      razon_social: f?.razon_social || nc?.razon_social || n.razon_social,
+      rut_proveedor: f?.rut_proveedor || nc?.rut_proveedor || n.rut_proveedor,
+    };
+  });
 
-  let facNcCount = 0;
-  for (const f of data) {
-    const monto = Number(f.monto_total || 0);
-    const saldo = Number(f.saldo_pendiente ?? monto);
-    if (f.tipo_doc === 61) {
-      facNcCount += 1;
-      continue;
-    }
-    kpis.totalCompras += monto;
-    if (f.estado === "DEUDA_PROVEEDOR") {
-      kpis.totalDeudaProveedor += saldo;
-      kpis.cantidadDeudaProveedor += 1;
-    } else if (f.estado === "FACTORING") {
-      kpis.totalFactoring += saldo;
-      kpis.cantidadFactoring += 1;
-    } else if (f.estado === "CONFIRMING") {
-      kpis.totalConfirming += saldo;
-      kpis.cantidadConfirming += 1;
-    } else if (f.estado === "CHEQUE") {
-      kpis.totalCheque += saldo;
-      kpis.cantidadCheque += 1;
-    } else if (f.estado === "NETEO_NC") {
-      kpis.totalNeteoNC += monto;
-      facNcCount += 1;
+  for (const fc of data) {
+    if (fc.tipo_doc === 61) {
+      const totalUsado = rawNeteos
+        .filter((n) => n.nota_credito_id === fc.id)
+        .reduce((sum, n) => sum + Number(n.monto_neteado || 0), 0);
+      fc.saldo_restante_nc = Math.max(0, fc.monto_total - totalUsado);
+    } else {
+      const neteosDeEstaFactura = enrichedNeteos.filter((n) => n.factura_id === fc.id);
+      fc.neteos = neteosDeEstaFactura;
+      const totalNeteado = neteosDeEstaFactura.reduce(
+        (sum, n) => sum + Number(n.monto_neteado || 0),
+        0
+      );
+
+      const chequesDeEstaFactura = rawCheques.filter((c) => c.factura_id === fc.id);
+      fc.cheques = chequesDeEstaFactura;
+      const totalCheques = chequesDeEstaFactura.reduce(
+        (sum, c) => sum + Number(c.monto_cheque || 0),
+        0
+      );
+      fc.total_cheques_emitidos = totalCheques;
+
+      const chequeActivo =
+        chequesDeEstaFactura.find((c) => c.estado !== "COBRADO" && c.estado !== "ANULADO") ||
+        chequesDeEstaFactura[0];
+      const fechaChequeOficial =
+        chequeActivo?.fecha_vencimiento || fc.fecha_vencimiento_cheque || null;
+      if ((fc.estado === "CHEQUE" || fc.modalidad_pago === "CHEQUE") && fechaChequeOficial) {
+        fc.fecha_vencimiento_cheque = fechaChequeOficial;
+        fc.fecha_vencimiento = fechaChequeOficial;
+      }
+
+      const chequesCobrados = chequesDeEstaFactura.filter((c) => c.estado === "COBRADO");
+      const totalChequesCobrados = chequesCobrados.reduce(
+        (sum, c) => sum + Number(c.monto_cheque || 0),
+        0
+      );
+
+      if (
+        fc.estado === "COMPRA_TC" ||
+        fc.condicion_pago === "CONTADO" ||
+        fc.estado === "PAGADA"
+      ) {
+        fc.monto_saldo = 0;
+        fc.deuda_proveedor = 0;
+        if (totalNeteado > 0 && fc.estado !== "COMPRA_TC") {
+          fc.estado = "NETEO_NC";
+        }
+      } else if (fc.estado === "CHEQUE" || totalCheques > 0) {
+        const saldoCheque = Math.max(0, fc.monto_total - totalNeteado - totalChequesCobrados);
+        fc.monto_saldo = saldoCheque;
+        fc.deuda_proveedor = saldoCheque;
+        if (saldoCheque === 0) {
+          fc.estado = "PAGADA";
+        }
+      } else {
+        const rawSaldoDb = fc.monto_saldo ?? fc.monto_total;
+        const saldoCalculado = Math.max(0, Math.min(rawSaldoDb, fc.monto_total - totalNeteado));
+        fc.monto_saldo = saldoCalculado;
+        (fc as unknown as Record<string, unknown>).saldo_pendiente = saldoCalculado;
+        fc.deuda_proveedor = saldoCalculado;
+        if (saldoCalculado === 0 && totalNeteado > 0) {
+          fc.estado = "NETEO_NC";
+        }
+      }
     }
   }
 
-  return { data, kpis, neteos: rawNeteos, facNcCount };
+  let totalCompras = 0;
+  let totalDeudaProveedor = 0;
+  let totalFactoring = 0;
+  let totalConfirming = 0;
+  let totalCheque = 0;
+  let totalNeteoNC = 0;
+  let cantidadDeudaProveedor = 0;
+  let cantidadFactoring = 0;
+  let cantidadConfirming = 0;
+  let cantidadCheque = 0;
+  let facNcCount = 0;
+
+  for (const item of data) {
+    const monto = Number(item.monto_total || 0);
+    const saldo = Number(item.monto_saldo !== undefined ? item.monto_saldo : monto);
+
+    if (item.tipo_doc === 61) {
+      facNcCount += 1;
+      continue;
+    }
+
+    totalCompras += monto;
+
+    const mods = [item.estado, item.modalidad_pago, item.modalidad].map((v) =>
+      v ? String(v).toUpperCase() : ""
+    );
+
+    if (mods.includes("NETEO_NC")) {
+      facNcCount += 1;
+      totalNeteoNC += monto;
+    } else if (mods.includes("FACTORING")) {
+      totalFactoring += saldo > 0 ? saldo : monto;
+      cantidadFactoring += 1;
+    } else if (mods.includes("CONFIRMING")) {
+      totalConfirming += saldo > 0 ? saldo : monto;
+      cantidadConfirming += 1;
+    } else if (
+      mods.includes("CHEQUE") ||
+      Boolean(item.total_cheques_emitidos && item.total_cheques_emitidos > 0) ||
+      Boolean(item.cheques && item.cheques.length > 0)
+    ) {
+      totalCheque += item.total_cheques_emitidos || (saldo > 0 ? saldo : monto);
+      cantidadCheque += 1;
+    } else if (
+      !esEmpresaRelacionada(item.rut_proveedor) &&
+      !mods.includes("PAGADA") &&
+      !mods.includes("COMPRA_TC") &&
+      item.condicion_pago !== "CONTADO" &&
+      saldo > 0
+    ) {
+      totalDeudaProveedor += saldo;
+      cantidadDeudaProveedor += 1;
+    }
+  }
+
+  return {
+    data,
+    kpis: {
+      totalCompras,
+      totalDeudaProveedor,
+      totalFactoring,
+      totalConfirming,
+      totalCheque,
+      totalNeteoNC,
+      cantidadTotal: data.filter((f) => f.tipo_doc !== 61).length,
+      cantidadDeudaProveedor,
+      cantidadFactoring,
+      cantidadConfirming,
+      cantidadCheque,
+    },
+    neteos: enrichedNeteos,
+    facNcCount,
+    factoringProveedores,
+    empresasConfirming,
+    colaboradores,
+    catalogoOn,
+  };
+}
+
+/**
+ * Carga completa (>1.000 filas) de Deuda Proveedores desde supabaseBrowser (JWT authenticated).
+ */
+export async function fetchDeudaProveedoresBrowser(): Promise<DeudaProveedoresResponse | null> {
+  const compras = await fetchFacturasComprasBrowser();
+  if (!compras) return null;
+  return buildDeudaProveedoresResponse(compras.data);
+}
+
+/**
+ * Carga completa (>1.000 filas) de Boletas o Pólizas de Garantía desde supabaseBrowser (JWT authenticated).
+ */
+export async function fetchGarantiasBrowser(
+  tipo: "BOLETA" | "POLIZA"
+): Promise<{ items: GarantiaItemWithRelations[]; kpis: GarantiasKpiSummary } | null> {
+  if (!(await hasBrowserAuthSession())) return null;
+
+  const table = tipo === "BOLETA" ? "boletas_garantias" : "polizas_garantias";
+  const [rawItems, mandantes, companias, gestiones] = await Promise.all([
+    fetchAllAuthenticated<BoletaGarantia | PolizaGarantia>(table, {
+      select: "*",
+      orderBy: "fecha_vencimiento",
+      ascending: true,
+    }),
+    fetchAllAuthenticated<{ id: string; razon_social: string; rut_mandante?: string }>(
+      "mantenedor_mandantes",
+      { select: "id, razon_social, rut_mandante", orderBy: null }
+    ),
+    fetchAllAuthenticated<{ id: string; razon_social: string; rut_compania?: string }>(
+      "mantenedor_companias",
+      { select: "id, razon_social, rut_compania", orderBy: null }
+    ),
+    fetchAllAuthenticated<GestionGarantia>("gestiones_garantias", {
+      select: "*",
+      orderBy: "created_at",
+      ascending: false,
+      filters: (q) => q.eq("tipo_documento", tipo),
+    }),
+  ]);
+
+  if (rawItems.length === 0) return null;
+
+  const mandantesMap = new Map(
+    mandantes.map((m) => [m.id, { razon_social: m.razon_social, rut: m.rut_mandante || "" }])
+  );
+  const companiasMap = new Map(
+    companias.map((c) => [c.id, { razon_social: c.razon_social, rut: c.rut_compania || "" }])
+  );
+  const gestionesPorDocMap = new Map<string, GestionGarantia[]>();
+  for (const g of gestiones) {
+    const list = gestionesPorDocMap.get(g.documento_id) || [];
+    list.push(g);
+    gestionesPorDocMap.set(g.documento_id, list);
+  }
+
+  const items: GarantiaItemWithRelations[] = rawItems.map((b) => {
+    const mandanteInfo = mandantesMap.get(b.mandante_id);
+    const companiaInfo = companiasMap.get(b.compania_id);
+    const { estado, diasRestantes } = calculateEstadoGarantia(b.fecha_vencimiento, 30);
+    const docGestiones = gestionesPorDocMap.get(b.id) || [];
+    const ultimaGestion = docGestiones[0] || null;
+    const bancoEmisor = (b as unknown as Record<string, unknown>).banco_emisor;
+
+    return {
+      ...b,
+      on_proyecto: b.on_proyecto || null,
+      mandante_razon_social: mandanteInfo?.razon_social || "No asignado",
+      mandante_rut: mandanteInfo?.rut || "",
+      compania_razon_social: bancoEmisor
+        ? String(bancoEmisor)
+        : companiaInfo?.razon_social || "No asignada",
+      compania_rut: companiaInfo?.rut || "",
+      monto_uf:
+        b.moneda === "CLP"
+          ? 0
+          : b.monto_uf !== undefined && b.monto_uf !== null
+          ? b.monto_uf
+          : b.monto,
+      contrafianza: b.contrafianza || null,
+      contrafianza_compania: b.contrafianza_compania || null,
+      contador_renovaciones: b.contador_renovaciones ?? 0,
+      estado,
+      dias_restantes: diasRestantes,
+      gestiones_count: docGestiones.length,
+      ultima_gestion_estado: ultimaGestion?.estado_gestion || null,
+      ultima_gestion_fecha: ultimaGestion?.created_at || null,
+      ultima_gestion_seguimiento:
+        ultimaGestion?.fecha_proximo_seguimiento ||
+        docGestiones.find((g) => Boolean(g.fecha_proximo_seguimiento))?.fecha_proximo_seguimiento ||
+        null,
+      gestiones: docGestiones,
+    };
+  });
+
+  items.sort((a, b) => a.fecha_vencimiento.localeCompare(b.fecha_vencimiento));
+
+  return { items, kpis: computeGarantiasKpis(items) };
 }
 
 /**

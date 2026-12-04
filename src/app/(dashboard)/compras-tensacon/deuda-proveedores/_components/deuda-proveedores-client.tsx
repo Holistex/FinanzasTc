@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import {
@@ -21,7 +21,8 @@ import {
   LineChart as LineChartIcon,
 } from "lucide-react";
 import { LOGO_TENSACON_BASE64 } from "@/lib/pdf/logo-tensacon";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { fetchDeudaProveedoresBrowser } from "@/lib/supabaseBrowserData";
 import {
   DeudaMensualItem,
   EstratoDeudaItem,
@@ -49,13 +50,36 @@ interface ModalDetalleState {
 }
 
 export function DeudaProveedoresClient({ initialData }: DeudaProveedoresClientProps) {
+  const queryClient = useQueryClient();
   // Caché de TanStack Query para render instantáneo
   const { data: queryData, isFetching, refetch } = useQuery({
     queryKey: QUERY_KEYS.deudaProveedores,
-    queryFn: () => getDeudaProveedoresMensualAction(),
+    queryFn: async () => {
+      const serverData = await getDeudaProveedoresMensualAction();
+      if (serverData.datosMensuales.length > 0) return serverData;
+      return (await fetchDeudaProveedoresBrowser()) ?? serverData;
+    },
     initialData,
     staleTime: 5 * 60 * 1000,
   });
+
+  useEffect(() => {
+    if (initialData.datosMensuales.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const browserData = await fetchDeudaProveedoresBrowser();
+        if (browserData && active) {
+          queryClient.setQueryData(QUERY_KEYS.deudaProveedores, browserData);
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialData.datosMensuales.length, queryClient]);
 
   const datosMensuales = queryData?.datosMensuales ?? initialData.datosMensuales;
   const estratificacion = queryData?.estratificacion ?? initialData.estratificacion;

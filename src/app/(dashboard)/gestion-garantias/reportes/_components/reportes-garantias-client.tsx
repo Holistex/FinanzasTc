@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { fetchGarantiasBrowser } from "@/lib/supabaseBrowserData";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import {
@@ -238,7 +239,31 @@ export function ReportesGarantiasClient({
   const [entidadFiltro, setEntidadFiltro] = useState<string>("TODAS");
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
 
-  const baseTabItems = tab === "POLIZAS" ? polizas : boletas;
+  const [polizasList, setPolizasList] = useState<GarantiaItemWithRelations[]>(polizas);
+  const [boletasList, setBoletasList] = useState<GarantiaItemWithRelations[]>(boletas);
+
+  useEffect(() => {
+    if (polizas.length > 0 || boletas.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const [pRes, bRes] = await Promise.all([
+          fetchGarantiasBrowser("POLIZA"),
+          fetchGarantiasBrowser("BOLETA"),
+        ]);
+        if (!active) return;
+        if (pRes) setPolizasList(pRes.items);
+        if (bRes) setBoletasList(bRes.items);
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [polizas.length, boletas.length]);
+
+  const baseTabItems = tab === "POLIZAS" ? polizasList : boletasList;
 
   const onOptions = useMemo(() => {
     const set = new Set<string>();

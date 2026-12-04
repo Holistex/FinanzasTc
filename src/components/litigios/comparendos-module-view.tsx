@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useTransition, useMemo, useEffect } from "react";
+import { fetchLitigiosComparendosBrowser } from "@/lib/supabaseBrowserModules";
 import { useRouter } from "next/navigation";
 import {
   TablePagination,
@@ -85,6 +86,25 @@ export function ComparendosModuleView({
     items: LitigioComparendo[];
     kpis: LitigiosComparendosKpis;
   }>({ items: initialItems, kpis: initialKpis });
+
+  useEffect(() => {
+    if (initialItems.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const browserRes = await fetchLitigiosComparendosBrowser();
+        if (browserRes && active) {
+          queryClient.setQueryData(QUERY_KEYS.litigiosComparendos, browserRes);
+          setLocalData(browserRes);
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialItems.length, queryClient]);
 
   const items = queryData?.items ?? localData.items;
   const kpis = queryData?.kpis ?? localData.kpis;

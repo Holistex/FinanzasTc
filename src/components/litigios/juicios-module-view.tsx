@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useTransition, useMemo, useEffect } from "react";
+import { fetchLitigiosJuiciosBrowser } from "@/lib/supabaseBrowserModules";
 import { useRouter } from "next/navigation";
 import {
   TablePagination,
@@ -79,6 +80,25 @@ export function JuiciosModuleView({
     items: LitigioJuicio[];
     kpis: LitigiosJuiciosKpis;
   }>({ items: initialItems, kpis: initialKpis });
+
+  useEffect(() => {
+    if (initialItems.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const browserRes = await fetchLitigiosJuiciosBrowser();
+        if (browserRes && active) {
+          queryClient.setQueryData(QUERY_KEYS.litigiosJuicios, browserRes);
+          setLocalData(browserRes);
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialItems.length, queryClient]);
 
   const items = queryData?.items ?? localData.items;
   const kpis = queryData?.kpis ?? localData.kpis;
