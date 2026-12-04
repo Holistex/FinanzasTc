@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { getServerUserSession } from "@/lib/auth/session";
 import { hasPermission } from "@/lib/auth/permissions";
+import { InformeDirectorioCard } from "./_components/informe-directorio-card";
 
 export const metadata = {
   title: "Bienvenida | Finanzas Tensacon",
@@ -86,9 +87,21 @@ export default async function BienvenidaPage({
     canComparendos ||
     canJuicios;
 
+  const rawSession = session as unknown as Record<string, unknown> | null;
+  const perfilNombre = String(
+    rawSession?.tipo_perfil ||
+      session?.perfil ||
+      rawSession?.role ||
+      ""
+  )
+    .trim()
+    .toUpperCase();
+  const canVerInformeDirectorio =
+    perfilNombre === "ADMINISTRADOR" || perfilNombre === "LECTOR";
+
   const esAdmin =
     Boolean(session?.esAdmin) ||
-    String(session?.perfil || "").trim().toUpperCase() === "ADMINISTRADOR";
+    perfilNombre === "ADMINISTRADOR";
 
   const canMantenedoresFactoring = esAdmin && hasPermission(session, "mantenedor_factoring");
   const canMandantesCompanias = esAdmin && hasPermission(session, "mantenedor_mandantes_companias");
@@ -179,6 +192,9 @@ export default async function BienvenidaPage({
           </div>
         </div>
       </div>
+
+      {/* Bloque Ejecutivo Informe Consolidado Directorio (Solo ADMINISTRADOR y LECTOR) */}
+      {canVerInformeDirectorio && <InformeDirectorioCard />}
 
       {/* Grid de Módulos Ejecutivos */}
       <div>
