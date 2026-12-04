@@ -15,9 +15,12 @@ import type {
   FacturaVenta,
   GestionCobranza,
   MantenedorTipoPago,
+  ModalidadPermiso,
   NeteoCompra,
   PagoFactura,
   PaginatedFacturasResponse,
+  PerfilUsuario,
+  UsuarioSistema,
 } from "@/types/database.types";
 import type { CartolasTesoreriaResponse } from "@/actions/tesoreria.actions";
 import type { ComprasKPIs } from "@/actions/facturas-compras.actions";
@@ -321,4 +324,66 @@ export async function fetchFacturasComprasBrowser(): Promise<{
   }
 
   return { data, kpis, neteos: rawNeteos, facNcCount };
+}
+
+/**
+ * Carga de Usuarios del Sistema y Perfiles desde supabaseBrowser (JWT authenticated).
+ */
+export async function fetchUsuariosSistemaBrowser(): Promise<{
+  usuarios: UsuarioSistema[];
+  perfiles: PerfilUsuario[];
+} | null> {
+  if (!(await hasBrowserAuthSession())) return null;
+
+  const [usuariosRes, perfilesRes] = await Promise.all([
+    supabaseBrowser
+      .from("usuarios_sistema")
+      .select("*, perfiles_acceso(*)")
+      .order("created_at", { ascending: false }),
+    supabaseBrowser
+      .from("perfiles_acceso")
+      .select("*")
+      .order("created_at", { ascending: true }),
+  ]);
+
+  if (usuariosRes.error) return null;
+
+  const perfiles: PerfilUsuario[] = ((perfilesRes.data || []) as Array<Record<string, unknown>>).map(
+    (p) => ({
+      id: String(p.id),
+      nombre_perfil: String(p.nombre_perfil || p.nombre || ""),
+      descripcion: String(p.descripcion || ""),
+      permisos: (p.permisos as Record<string, ModalidadPermiso>) || {},
+      created_at: String(p.created_at || new Date().toISOString()),
+    })
+  );
+  const perfilMap = new Map(perfiles.map((p) => [p.id, p.nombre_perfil]));
+
+  const usuarios: UsuarioSistema[] = ((usuariosRes.data || []) as Array<Record<string, unknown>>).map(
+    (u) => {
+      const perfilId = String(u.perfil_id || u.perfil || "");
+      const rel = u.perfiles_acceso as Record<string, unknown> | null | undefined;
+      const relName = rel ? String(rel.nombre_perfil || rel.nombre || "") : "";
+      return {
+        id: String(u.id),
+        nombre: String(u.nombre || ""),
+        usuario: String(u.usuario || ""),
+        contrasena: String(u.password_text || u.contrasena || ""),
+        correo: String(u.correo || u.email || ""),
+        perfil_id: perfilId,
+        perfil_nombre: relName || perfilMap.get(perfilId) || String(u.perfil || "Sin Perfil"),
+        estado: (u.estado as "Activo" | "Inactivo") || "Activo",
+        ultima_conexion: u.ultima_conexion ? String(u.ultima_conexion) : null,
+        ultimo_pulso: u.ultimo_pulso ? String(u.ultimo_pulso) : null,
+        sesion_activa:
+          typeof u.sesion_activa === "boolean"
+            ? u.sesion_activa
+            : Boolean(u.sesion_activa),
+        created_at: String(u.created_at || new Date().toISOString()),
+        updated_at: u.updated_at ? String(u.updated_at) : undefined,
+      };
+    }
+  );
+
+  return { usuarios, perfiles };
 }

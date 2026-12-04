@@ -110,11 +110,7 @@ export async function loginUserAction(
       const dbUser = (u.usuario || "").trim().toLowerCase().replace(/^@+/, "");
       const dbEmail = (u.correo || "").trim().toLowerCase();
       const matchIdentity = dbUser === cleanUsername || dbEmail === cleanUsername;
-      // Admite la contraseña registrada en JSON (ej. 2201, Km40) o la maestra de desarrollo
-      const matchPass =
-        (u.contrasena || "").trim() === cleanPassword ||
-        (cleanUsername === "cvargas" &&
-          (cleanPassword === "2201" || cleanPassword === "Tensacon2026!"));
+      const matchPass = (u.contrasena || "").trim() === cleanPassword;
 
       return matchIdentity && matchPass;
     });

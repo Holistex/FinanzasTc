@@ -39,6 +39,7 @@ import {
   rehabilitarUsuariosMantenimientoAction,
 } from "@/actions/configuracion.actions";
 import { cn } from "@/lib/utils";
+import { fetchUsuariosSistemaBrowser } from "@/lib/supabaseBrowserData";
 
 const CHILE_TZ = "America/Santiago";
 const ONLINE_THRESHOLD_MS = 120_000;
@@ -105,6 +106,35 @@ export function UsuariosView({
 }: UsuariosViewProps) {
   const router = useRouter();
   const [usuarios, setUsuarios] = useState<UsuarioSistema[]>(initialUsuarios);
+  const [perfilesList, setPerfilesList] = useState<PerfilUsuario[]>(perfiles);
+
+  useEffect(() => {
+    if (initialUsuarios.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const browserRes = await fetchUsuariosSistemaBrowser();
+        if (browserRes && active) {
+          setUsuarios(browserRes.usuarios);
+          if (browserRes.perfiles.length > 0) {
+            setPerfilesList(browserRes.perfiles);
+          }
+          setVisiblePasswords((prev) => {
+            const next = { ...prev };
+            for (const u of browserRes.usuarios) {
+              if (next[u.id] === undefined) next[u.id] = true;
+            }
+            return next;
+          });
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialUsuarios.length]);
   const [activeTab, setActiveTab] = useState<"CUENTAS" | "ACTIVIDAD">("CUENTAS");
   const [searchQuery, setSearchQuery] = useState("");
   const [perfilFilter, setPerfilFilter] = useState("TODOS");
@@ -125,7 +155,17 @@ export function UsuariosView({
     setIsRefreshingPresence(true);
     try {
       const fresh = await getUsuariosAction();
-      setUsuarios(fresh);
+      if (fresh.length > 0) {
+        setUsuarios(fresh);
+      } else {
+        const browserRes = await fetchUsuariosSistemaBrowser();
+        if (browserRes) {
+          setUsuarios(browserRes.usuarios);
+          if (browserRes.perfiles.length > 0) {
+            setPerfilesList(browserRes.perfiles);
+          }
+        }
+      }
       setNowMs(Date.now());
       router.refresh();
     } finally {
@@ -150,7 +190,7 @@ export function UsuariosView({
   const [formUsuario, setFormUsuario] = useState("");
   const [formContrasena, setFormContrasena] = useState("");
   const [formCorreo, setFormCorreo] = useState("");
-  const [formPerfilId, setFormPerfilId] = useState(perfiles[0]?.id || "");
+  const [formPerfilId, setFormPerfilId] = useState(perfilesList[0]?.id || "");
   const [formEstado, setFormEstado] = useState<"Activo" | "Inactivo">("Activo");
   const [formShowPassword, setFormShowPassword] = useState(true); // Por defecto texto plano
   const [formError, setFormError] = useState<string | null>(null);
@@ -168,7 +208,7 @@ export function UsuariosView({
     setFormUsuario("");
     setFormContrasena("");
     setFormCorreo("");
-    setFormPerfilId(perfiles[0]?.id || "");
+    setFormPerfilId(perfilesList[0]?.id || "");
     setFormEstado("Activo");
     setFormShowPassword(true);
     setFormError(null);
@@ -447,7 +487,7 @@ export function UsuariosView({
               Perfiles Asignables
             </div>
             <div className="text-base font-bold font-mono tabular-nums text-[#0F172A] mt-0.5">
-              {perfiles.length}{" "}
+              {perfilesList.length}{" "}
               <span className="text-xs font-sans font-normal text-slate-500">
                 roles en sistema
               </span>
@@ -504,7 +544,7 @@ export function UsuariosView({
             className="rounded border border-slate-300 bg-[#F8FAFC] px-2 py-1 text-xs text-slate-700 focus:bg-white focus:border-[#E05A10] focus:outline-none"
           >
             <option value="TODOS">Todos los Perfiles</option>
-            {perfiles.map((p) => (
+            {perfilesList.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.nombre_perfil}
               </option>
@@ -979,7 +1019,7 @@ export function UsuariosView({
                   onChange={(e) => setFormPerfilId(e.target.value)}
                   className="w-full rounded border border-slate-300 bg-[#F8FAFC] px-2.5 py-1.5 text-xs text-[#0F172A] focus:bg-white focus:border-[#E05A10] focus:outline-none"
                 >
-                  {perfiles.map((p) => (
+                  {perfilesList.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.nombre_perfil} {p.descripcion ? `— (${p.descripcion})` : ""}
                     </option>

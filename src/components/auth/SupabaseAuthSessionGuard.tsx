@@ -10,6 +10,25 @@ export function SupabaseAuthSessionGuard() {
 
   useEffect(() => {
     let active = true;
+    let redirecting = false;
+
+    const clearAndRedirectToLogin = async () => {
+      if (!active || redirecting) return;
+      redirecting = true;
+      try {
+        localStorage.removeItem("tensacon_user");
+      } catch {
+        // ignore
+      }
+      document.cookie = "tensacon_session=; path=/; max-age=0";
+      try {
+        await logoutAction();
+      } catch {
+        // ignore
+      }
+      router.replace("/login");
+      router.refresh();
+    };
 
     const verifySession = async () => {
       try {
@@ -19,30 +38,28 @@ export function SupabaseAuthSessionGuard() {
 
         if (!active) return;
 
-        if (!session) {
-          try {
-            localStorage.removeItem("tensacon_user");
-          } catch {
-            // ignore
-          }
-          document.cookie = "tensacon_session=; path=/; max-age=0";
-          try {
-            await logoutAction();
-          } catch {
-            // ignore
-          }
-          router.replace("/login");
-          router.refresh();
+        if (!session || !session.access_token) {
+          await clearAndRedirectToLogin();
         }
       } catch {
-        // ignore transient errors
+        await clearAndRedirectToLogin();
       }
     };
 
     verifySession();
 
+    const {
+      data: { subscription },
+    } = supabaseBrowser.auth.onAuthStateChange((_event, nextSession) => {
+      if (!active) return;
+      if (!nextSession || !nextSession.access_token) {
+        void clearAndRedirectToLogin();
+      }
+    });
+
     return () => {
       active = false;
+      subscription.unsubscribe();
     };
   }, [router]);
 
