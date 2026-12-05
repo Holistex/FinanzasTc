@@ -68,11 +68,35 @@ async function safeSupabaseFetch(
   targetUrl = normalizeSupabaseDomain(targetUrl.trim().replace(/['"\r\n]+/g, ""));
 
   const headers = new Headers(init?.headers);
+  const method = (init?.method || "GET").toUpperCase();
   if (typeof window === "undefined") {
     const serviceRoleKey = getSanitizedSupabaseServiceRoleKey();
+    const anonKey = getSanitizedSupabaseAnonKey();
     if (serviceRoleKey) {
       headers.set("apikey", serviceRoleKey);
       headers.set("Authorization", `Bearer ${serviceRoleKey}`);
+    } else {
+      const authHeader = headers.get("Authorization") || "";
+      const isAnonAuth =
+        !authHeader || (Boolean(anonKey) && authHeader === `Bearer ${anonKey}`);
+      if (
+        isAnonAuth &&
+        targetUrl.includes("/rest/v1/") &&
+        !targetUrl.includes("/rest/v1/rpc/")
+      ) {
+        if (method === "GET") {
+          return new Response("[]", {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (method === "HEAD") {
+          return new Response(null, {
+            status: 200,
+            headers: { "Content-Range": "*/0" },
+          });
+        }
+      }
     }
   }
 

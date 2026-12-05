@@ -21,6 +21,7 @@ import {
   toggleTipoPagoStatusAction,
 } from "@/actions/tesoreria.actions";
 import { cn, formatDateCL } from "@/lib/utils";
+import { fetchAllAuthenticated } from "@/lib/fetchAllAuthenticated";
 
 interface TiposPagoTabProps {
   initialTiposPago: MantenedorTipoPago[];
@@ -31,6 +32,37 @@ export function TiposPagoTab({ initialTiposPago }: TiposPagoTabProps) {
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVO" | "INACTIVO">("ALL");
   const [currentPage, setCurrentPage] = useState(1);
+
+  useEffect(() => {
+    if (initialTiposPago.length > 0) {
+      setTipos(initialTiposPago);
+    }
+  }, [initialTiposPago]);
+
+  useEffect(() => {
+    if (initialTiposPago.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const rows = await fetchAllAuthenticated<MantenedorTipoPago>(
+          "mantenedor_tipos_pago",
+          { select: "*" }
+        );
+        if (rows.length > 0 && active) {
+          setTipos(
+            [...rows].sort((a, b) =>
+              String(a.nombre || "").localeCompare(String(b.nombre || ""), "es")
+            )
+          );
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialTiposPago.length]);
 
   useEffect(() => {
     setCurrentPage(1);

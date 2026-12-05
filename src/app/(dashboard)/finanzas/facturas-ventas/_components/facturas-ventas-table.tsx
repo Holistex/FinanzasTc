@@ -101,10 +101,15 @@ export function FacturasVentasTable({
 }: FacturasVentasTableProps) {
   const queryClient = useQueryClient();
 
-  // Caché dinámico de TanStack Query para render instantáneo (<1ms) y revalidación en segundo plano
+  // Caché dinámico de TanStack Query para render instantáneo (<1ms) y revalidación con fallback JWT
   const { data: cachedResponse } = useQuery({
     queryKey: QUERY_KEYS.facturasVentas(1, 30),
-    queryFn: () => getFacturasVentasAction({ page: 1, pageSize: 30 }),
+    queryFn: async () => {
+      const res = await getFacturasVentasAction({ page: 1, pageSize: 30 });
+      if (res.data.length > 0) return res;
+      const browserRes = await fetchFacturasVentasBrowser();
+      return browserRes?.paginated ?? res;
+    },
     initialData: initialResponse,
     staleTime: 5 * 60 * 1000,
   });

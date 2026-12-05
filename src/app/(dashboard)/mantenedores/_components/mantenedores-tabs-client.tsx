@@ -42,6 +42,7 @@ import {
   deleteBancoAction,
 } from "@/actions/mantenedores.actions";
 import { cn, formatDateCL, formatRutDisplay } from "@/lib/utils";
+import { fetchAllAuthenticated } from "@/lib/fetchAllAuthenticated";
 
 interface MantenedoresTabsClientProps {
   initialClientes: EmpresaFactoringCliente[];
@@ -61,6 +62,14 @@ export function MantenedoresTabsClient({
   const [activeTab, setActiveTab] = useState<
     "CLIENTES" | "PROVEEDORES" | "CONFIRMING" | "BANCOS"
   >("CLIENTES");
+  const [allClientes, setAllClientes] =
+    useState<EmpresaFactoringCliente[]>(initialClientes);
+  const [allProveedores, setAllProveedores] =
+    useState<EmpresaFactoringProveedor[]>(initialProveedores);
+  const [allConfirming, setAllConfirming] =
+    useState<EmpresaConfirming[]>(initialConfirming);
+  const [allBancos, setAllBancos] = useState<MantenedorBanco[]>(initialBancos);
+
   const [clientes, setClientes] =
     useState<EmpresaFactoringCliente[]>(initialClientes);
   const [proveedores, setProveedores] =
@@ -76,8 +85,102 @@ export function MantenedoresTabsClient({
   const [currentPage, setCurrentPage] = useState(1);
 
   useEffect(() => {
-    setBancosList(initialBancos);
-  }, [initialBancos]);
+    if (initialClientes.length > 0) {
+      setAllClientes(initialClientes);
+      setClientes(initialClientes);
+    }
+    if (initialProveedores.length > 0) {
+      setAllProveedores(initialProveedores);
+      setProveedores(initialProveedores);
+    }
+    if (initialConfirming.length > 0) {
+      setAllConfirming(initialConfirming);
+      setConfirmingList(initialConfirming);
+    }
+    if (initialBancos.length > 0) {
+      setAllBancos(initialBancos);
+      setBancosList(initialBancos);
+    }
+  }, [initialClientes, initialProveedores, initialConfirming, initialBancos]);
+
+  useEffect(() => {
+    if (
+      initialClientes.length > 0 &&
+      initialProveedores.length > 0 &&
+      initialConfirming.length > 0 &&
+      initialBancos.length > 0
+    ) {
+      return;
+    }
+    let active = true;
+    (async () => {
+      try {
+        const [cliRows, provRows, confRows, banRows] = await Promise.all([
+          initialClientes.length === 0
+            ? fetchAllAuthenticated<EmpresaFactoringCliente>(
+                "empresa_factoring_cliente",
+                { select: "*" }
+              )
+            : Promise.resolve([]),
+          initialProveedores.length === 0
+            ? fetchAllAuthenticated<EmpresaFactoringProveedor>(
+                "empresa_factoring_proveedores",
+                { select: "*" }
+              )
+            : Promise.resolve([]),
+          initialConfirming.length === 0
+            ? fetchAllAuthenticated<EmpresaConfirming>("empresa_confirming", {
+                select: "*",
+              })
+            : Promise.resolve([]),
+          initialBancos.length === 0
+            ? fetchAllAuthenticated<MantenedorBanco>("mantenedor_bancos", {
+                select: "*",
+              })
+            : Promise.resolve([]),
+        ]);
+        if (!active) return;
+        if (cliRows.length > 0) {
+          const sorted = [...cliRows].sort((a, b) =>
+            String(b.created_at || "").localeCompare(String(a.created_at || ""))
+          );
+          setAllClientes(sorted);
+          setClientes(sorted);
+        }
+        if (provRows.length > 0) {
+          const sorted = [...provRows].sort((a, b) =>
+            String(b.created_at || "").localeCompare(String(a.created_at || ""))
+          );
+          setAllProveedores(sorted);
+          setProveedores(sorted);
+        }
+        if (confRows.length > 0) {
+          const sorted = [...confRows].sort((a, b) =>
+            String(b.created_at || "").localeCompare(String(a.created_at || ""))
+          );
+          setAllConfirming(sorted);
+          setConfirmingList(sorted);
+        }
+        if (banRows.length > 0) {
+          const sorted = [...banRows].sort((a, b) =>
+            String(a.nombre || "").localeCompare(String(b.nombre || ""), "es")
+          );
+          setAllBancos(sorted);
+          setBancosList(sorted);
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [
+    initialClientes.length,
+    initialProveedores.length,
+    initialConfirming.length,
+    initialBancos.length,
+  ]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -133,7 +236,23 @@ export function MantenedoresTabsClient({
     setSearchBancos(q);
     startTransition(async () => {
       const updated = await getBancosAction(q);
-      setBancosList(updated);
+      if (updated.length > 0 || allBancos.length === 0) {
+        if (updated.length > 0) {
+          setBancosList(updated);
+          return;
+        }
+      }
+      const term = q.trim().toLowerCase();
+      setBancosList(
+        !term
+          ? allBancos
+          : allBancos.filter(
+              (b) =>
+                b.nombre.toLowerCase().includes(term) ||
+                (b.codigo_sbif || "").toLowerCase().includes(term) ||
+                (b.rut || "").toLowerCase().includes(term)
+            )
+      );
     });
   };
 
@@ -173,7 +292,28 @@ export function MantenedoresTabsClient({
         return;
       }
       const updated = await getBancosAction(searchBancos);
-      setBancosList(updated);
+      if (updated.length > 0) {
+        setBancosList(updated);
+      } else {
+        const rows = await fetchAllAuthenticated<MantenedorBanco>("mantenedor_bancos", {
+          select: "*",
+        });
+        const sorted = [...rows].sort((a, b) =>
+          String(a.nombre || "").localeCompare(String(b.nombre || ""), "es")
+        );
+        setAllBancos(sorted);
+        const term = searchBancos.trim().toLowerCase();
+        setBancosList(
+          !term
+            ? sorted
+            : sorted.filter(
+                (b) =>
+                  b.nombre.toLowerCase().includes(term) ||
+                  (b.codigo_sbif || "").toLowerCase().includes(term) ||
+                  (b.rut || "").toLowerCase().includes(term)
+              )
+        );
+      }
       setIsBancoModalOpen(false);
     } catch (err: unknown) {
       setFormError(err instanceof Error ? err.message : "Error guardando banco.");
@@ -201,7 +341,21 @@ export function MantenedoresTabsClient({
     setSearchClientes(q);
     startTransition(async () => {
       const updated = await getFactoringClientesAction(q);
-      setClientes(updated);
+      if (updated.length > 0) {
+        setClientes(updated);
+        return;
+      }
+      const term = q.trim().toLowerCase();
+      setClientes(
+        !term
+          ? allClientes
+          : allClientes.filter(
+              (c) =>
+                c.rut_cliente.toLowerCase().includes(term) ||
+                c.razon_social.toLowerCase().includes(term) ||
+                (c.contacto_nombre || "").toLowerCase().includes(term)
+            )
+      );
     });
   };
 
@@ -246,7 +400,28 @@ export function MantenedoresTabsClient({
         return;
       }
       const refreshed = await getFactoringClientesAction(searchClientes);
-      setClientes(refreshed);
+      if (refreshed.length > 0) {
+        setClientes(refreshed);
+      } else {
+        const rows = await fetchAllAuthenticated<EmpresaFactoringCliente>(
+          "empresa_factoring_cliente",
+          { select: "*" }
+        );
+        const sorted = [...rows].sort((a, b) =>
+          String(b.created_at || "").localeCompare(String(a.created_at || ""))
+        );
+        setAllClientes(sorted);
+        const term = searchClientes.trim().toLowerCase();
+        setClientes(
+          !term
+            ? sorted
+            : sorted.filter(
+                (c) =>
+                  c.rut_cliente.toLowerCase().includes(term) ||
+                  c.razon_social.toLowerCase().includes(term)
+              )
+        );
+      }
       setIsClienteModalOpen(false);
     } catch (err: unknown) {
       setFormError(
@@ -261,7 +436,12 @@ export function MantenedoresTabsClient({
     startTransition(async () => {
       await deleteFactoringClienteAction(id);
       const refreshed = await getFactoringClientesAction(searchClientes);
-      setClientes(refreshed);
+      if (refreshed.length > 0) {
+        setClientes(refreshed);
+      } else {
+        setAllClientes((prev) => prev.filter((c) => c.id !== id));
+        setClientes((prev) => prev.filter((c) => c.id !== id));
+      }
     });
   };
 
@@ -270,7 +450,20 @@ export function MantenedoresTabsClient({
     setSearchProveedores(q);
     startTransition(async () => {
       const updated = await getFactoringProveedoresAction(q);
-      setProveedores(updated);
+      if (updated.length > 0) {
+        setProveedores(updated);
+        return;
+      }
+      const term = q.trim().toLowerCase();
+      setProveedores(
+        !term
+          ? allProveedores
+          : allProveedores.filter(
+              (p) =>
+                p.rut_proveedor.toLowerCase().includes(term) ||
+                p.razon_social.toLowerCase().includes(term)
+            )
+      );
     });
   };
 
@@ -309,7 +502,28 @@ export function MantenedoresTabsClient({
         return;
       }
       const refreshed = await getFactoringProveedoresAction(searchProveedores);
-      setProveedores(refreshed);
+      if (refreshed.length > 0) {
+        setProveedores(refreshed);
+      } else {
+        const rows = await fetchAllAuthenticated<EmpresaFactoringProveedor>(
+          "empresa_factoring_proveedores",
+          { select: "*" }
+        );
+        const sorted = [...rows].sort((a, b) =>
+          String(b.created_at || "").localeCompare(String(a.created_at || ""))
+        );
+        setAllProveedores(sorted);
+        const term = searchProveedores.trim().toLowerCase();
+        setProveedores(
+          !term
+            ? sorted
+            : sorted.filter(
+                (p) =>
+                  p.rut_proveedor.toLowerCase().includes(term) ||
+                  p.razon_social.toLowerCase().includes(term)
+              )
+        );
+      }
       setIsProveedorModalOpen(false);
     } catch (err: unknown) {
       setFormError(
@@ -324,7 +538,12 @@ export function MantenedoresTabsClient({
     startTransition(async () => {
       await deleteFactoringProveedorAction(id);
       const refreshed = await getFactoringProveedoresAction(searchProveedores);
-      setProveedores(refreshed);
+      if (refreshed.length > 0) {
+        setProveedores(refreshed);
+      } else {
+        setAllProveedores((prev) => prev.filter((p) => p.id !== id));
+        setProveedores((prev) => prev.filter((p) => p.id !== id));
+      }
     });
   };
 
@@ -333,7 +552,21 @@ export function MantenedoresTabsClient({
     setSearchConfirming(q);
     startTransition(async () => {
       const updated = await getEmpresasConfirmingAction(q);
-      setConfirmingList(updated);
+      if (updated.length > 0) {
+        setConfirmingList(updated);
+        return;
+      }
+      const term = q.trim().toLowerCase();
+      setConfirmingList(
+        !term
+          ? allConfirming
+          : allConfirming.filter(
+              (c) =>
+                c.rut_confirming.toLowerCase().includes(term) ||
+                c.razon_social.toLowerCase().includes(term) ||
+                (c.contacto_nombre || "").toLowerCase().includes(term)
+            )
+      );
     });
   };
 
@@ -378,7 +611,28 @@ export function MantenedoresTabsClient({
         return;
       }
       const refreshed = await getEmpresasConfirmingAction(searchConfirming);
-      setConfirmingList(refreshed);
+      if (refreshed.length > 0) {
+        setConfirmingList(refreshed);
+      } else {
+        const rows = await fetchAllAuthenticated<EmpresaConfirming>(
+          "empresa_confirming",
+          { select: "*" }
+        );
+        const sorted = [...rows].sort((a, b) =>
+          String(b.created_at || "").localeCompare(String(a.created_at || ""))
+        );
+        setAllConfirming(sorted);
+        const term = searchConfirming.trim().toLowerCase();
+        setConfirmingList(
+          !term
+            ? sorted
+            : sorted.filter(
+                (c) =>
+                  c.rut_confirming.toLowerCase().includes(term) ||
+                  c.razon_social.toLowerCase().includes(term)
+              )
+        );
+      }
       setIsConfirmingModalOpen(false);
     } catch (err: unknown) {
       setFormError(
@@ -393,7 +647,12 @@ export function MantenedoresTabsClient({
     startTransition(async () => {
       await deleteEmpresaConfirmingAction(id);
       const refreshed = await getEmpresasConfirmingAction(searchConfirming);
-      setConfirmingList(refreshed);
+      if (refreshed.length > 0) {
+        setConfirmingList(refreshed);
+      } else {
+        setAllConfirming((prev) => prev.filter((c) => c.id !== id));
+        setConfirmingList((prev) => prev.filter((c) => c.id !== id));
+      }
     });
   };
 

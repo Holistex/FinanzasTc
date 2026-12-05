@@ -27,9 +27,28 @@ export const QUERY_KEYS = {
 
 const STALE_TIME = 5 * 60 * 1000; // 5 minutos
 
+async function prefetchOrSkip<T>(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  loader: () => Promise<T | null>
+) {
+  if (queryClient.getQueryData(queryKey)) return;
+  await queryClient.prefetchQuery({
+    queryKey,
+    queryFn: async () => {
+      const res = await loader();
+      if (!res) {
+        throw new Error("Sin datos autenticados en navegador para precarga");
+      }
+      return res;
+    },
+    staleTime: STALE_TIME,
+  });
+}
+
 /**
- * Precarga silenciosa en segundo plano (prefetch) de datos de la ruta al pasar el cursor (onMouseEnter).
- * Utiliza imports dinámicos para no recargar el bundle inicial del Sidebar.
+ * Precarga silenciosa en segundo plano (prefetch) usando loaders JWT autenticados
+ * para no sobrescribir nunca la caché con arreglos vacíos cuando el SSR no tiene SERVICE_ROLE_KEY.
  */
 export async function prefetchRouteData(
   queryClient: QueryClient,
@@ -37,129 +56,114 @@ export async function prefetchRouteData(
 ): Promise<void> {
   try {
     if (href.startsWith("/reg-litigios/juicios")) {
-      if (queryClient.getQueryData(QUERY_KEYS.litigiosJuicios)) return;
-      const { getLitigiosJuiciosAction } = await import("@/actions/litigios.actions");
-      queryClient.prefetchQuery({
-        queryKey: QUERY_KEYS.litigiosJuicios,
-        queryFn: () => getLitigiosJuiciosAction(),
-        staleTime: STALE_TIME,
-      });
+      const { fetchLitigiosJuiciosBrowser } = await import(
+        "@/lib/supabaseBrowserModules"
+      );
+      await prefetchOrSkip(
+        queryClient,
+        QUERY_KEYS.litigiosJuicios,
+        fetchLitigiosJuiciosBrowser
+      );
       return;
     }
 
     if (href.startsWith("/reg-litigios/multas")) {
-      if (queryClient.getQueryData(QUERY_KEYS.litigiosMultas)) return;
-      const { getLitigiosMultasAction } = await import("@/actions/litigios.actions");
-      queryClient.prefetchQuery({
-        queryKey: QUERY_KEYS.litigiosMultas,
-        queryFn: () => getLitigiosMultasAction(),
-        staleTime: STALE_TIME,
-      });
+      const { fetchLitigiosMultasBrowser } = await import(
+        "@/lib/supabaseBrowserModules"
+      );
+      await prefetchOrSkip(
+        queryClient,
+        QUERY_KEYS.litigiosMultas,
+        fetchLitigiosMultasBrowser
+      );
       return;
     }
 
     if (href.startsWith("/reg-litigios/comparendos")) {
-      if (queryClient.getQueryData(QUERY_KEYS.litigiosComparendos)) return;
-      const { getLitigiosComparendosAction } = await import("@/actions/litigios.actions");
-      queryClient.prefetchQuery({
-        queryKey: QUERY_KEYS.litigiosComparendos,
-        queryFn: () => getLitigiosComparendosAction(),
-        staleTime: STALE_TIME,
-      });
+      const { fetchLitigiosComparendosBrowser } = await import(
+        "@/lib/supabaseBrowserModules"
+      );
+      await prefetchOrSkip(
+        queryClient,
+        QUERY_KEYS.litigiosComparendos,
+        fetchLitigiosComparendosBrowser
+      );
       return;
     }
 
     if (href.startsWith("/reg-litigios/calendario")) {
-      if (queryClient.getQueryData(QUERY_KEYS.litigiosCalendario)) return;
-      const { getCalendarioLitigiosAction } = await import("@/actions/litigios.actions");
-      queryClient.prefetchQuery({
-        queryKey: QUERY_KEYS.litigiosCalendario,
-        queryFn: () => getCalendarioLitigiosAction(),
-        staleTime: STALE_TIME,
-      });
+      const { fetchCalendarioLitigiosBrowser } = await import(
+        "@/lib/supabaseBrowserModules"
+      );
+      await prefetchOrSkip(
+        queryClient,
+        QUERY_KEYS.litigiosCalendario,
+        fetchCalendarioLitigiosBrowser
+      );
       return;
     }
 
     if (href.startsWith("/gestion-garantias/boletas-garantias")) {
-      if (queryClient.getQueryData(QUERY_KEYS.garantiasBoletas)) return;
-      const { getBoletasGarantiasAction } = await import("@/actions/garantias.actions");
-      queryClient.prefetchQuery({
-        queryKey: QUERY_KEYS.garantiasBoletas,
-        queryFn: () => getBoletasGarantiasAction(),
-        staleTime: STALE_TIME,
-      });
+      const { fetchGarantiasBrowser } = await import("@/lib/supabaseBrowserData");
+      await prefetchOrSkip(queryClient, QUERY_KEYS.garantiasBoletas, () =>
+        fetchGarantiasBrowser("BOLETA")
+      );
       return;
     }
 
     if (href.startsWith("/gestion-garantias/polizas-garantias")) {
-      if (queryClient.getQueryData(QUERY_KEYS.garantiasPolizas)) return;
-      const { getPolizasGarantiasAction } = await import("@/actions/garantias.actions");
-      queryClient.prefetchQuery({
-        queryKey: QUERY_KEYS.garantiasPolizas,
-        queryFn: () => getPolizasGarantiasAction(),
-        staleTime: STALE_TIME,
-      });
+      const { fetchGarantiasBrowser } = await import("@/lib/supabaseBrowserData");
+      await prefetchOrSkip(queryClient, QUERY_KEYS.garantiasPolizas, () =>
+        fetchGarantiasBrowser("POLIZA")
+      );
       return;
     }
 
     if (href.startsWith("/compras-tensacon/compromisos")) {
-      if (queryClient.getQueryData(QUERY_KEYS.compromisosCompras)) return;
-      const { getCompromisosComprasAction } = await import(
-        "@/actions/compras-historico-compromisos.actions"
+      const { fetchCompromisosComprasBrowser } = await import(
+        "@/lib/supabaseBrowserModules"
       );
-      queryClient.prefetchQuery({
-        queryKey: QUERY_KEYS.compromisosCompras,
-        queryFn: () => getCompromisosComprasAction(),
-        staleTime: STALE_TIME,
-      });
+      await prefetchOrSkip(
+        queryClient,
+        QUERY_KEYS.compromisosCompras,
+        fetchCompromisosComprasBrowser
+      );
       return;
     }
 
     if (href.startsWith("/compras-tensacon/historico-pagos")) {
-      if (queryClient.getQueryData(QUERY_KEYS.historicoPagos)) return;
-      const { getHistoricoPagosComprasAction } = await import(
-        "@/actions/compras-historico-compromisos.actions"
+      const { fetchHistoricoPagosComprasBrowser } = await import(
+        "@/lib/supabaseBrowserModules"
       );
-      queryClient.prefetchQuery({
-        queryKey: QUERY_KEYS.historicoPagos,
-        queryFn: () => getHistoricoPagosComprasAction(),
-        staleTime: STALE_TIME,
-      });
+      await prefetchOrSkip(
+        queryClient,
+        QUERY_KEYS.historicoPagos,
+        fetchHistoricoPagosComprasBrowser
+      );
       return;
     }
 
     if (href.startsWith("/compras-tensacon/deuda-proveedores")) {
-      if (queryClient.getQueryData(QUERY_KEYS.deudaProveedores)) return;
-      const { getDeudaProveedoresMensualAction } = await import(
-        "@/actions/deuda-proveedores.actions"
+      const { fetchDeudaProveedoresBrowser } = await import(
+        "@/lib/supabaseBrowserData"
       );
-      queryClient.prefetchQuery({
-        queryKey: QUERY_KEYS.deudaProveedores,
-        queryFn: () => getDeudaProveedoresMensualAction(),
-        staleTime: STALE_TIME,
-      });
-      return;
-    }
-
-    if (href.startsWith("/finanzas/facturas-ventas/factoring-clientes")) {
-      if (queryClient.getQueryData(QUERY_KEYS.factoringClientes)) return;
-      const { getFactoringClientesAction } = await import("@/actions/mantenedores.actions");
-      queryClient.prefetchQuery({
-        queryKey: QUERY_KEYS.factoringClientes,
-        queryFn: () => getFactoringClientesAction(),
-        staleTime: STALE_TIME,
-      });
+      await prefetchOrSkip(
+        queryClient,
+        QUERY_KEYS.deudaProveedores,
+        fetchDeudaProveedoresBrowser
+      );
       return;
     }
 
     if (href.startsWith("/ventas-tensacon/gestion-cobranza")) {
-      if (queryClient.getQueryData(QUERY_KEYS.gestionCobranza)) return;
-      const { getCarteraCobranzaAction } = await import("@/actions/gestion-cobranza.actions");
-      queryClient.prefetchQuery({
-        queryKey: QUERY_KEYS.gestionCobranza,
-        queryFn: () => getCarteraCobranzaAction(),
-        staleTime: STALE_TIME,
-      });
+      const { fetchCarteraCobranzaBrowser } = await import(
+        "@/lib/supabaseBrowserData"
+      );
+      await prefetchOrSkip(
+        queryClient,
+        QUERY_KEYS.gestionCobranza,
+        fetchCarteraCobranzaBrowser
+      );
       return;
     }
   } catch {

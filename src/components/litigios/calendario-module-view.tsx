@@ -69,10 +69,14 @@ export function CalendarioModuleView({
 }: CalendarioModuleViewProps) {
   const queryClient = useQueryClient();
 
-  // Caché dinámico de TanStack Query: renders instantáneos (<1ms) y revalidación en segundo plano
+  // Caché dinámico de TanStack Query: renders instantáneos (<1ms) y revalidación con fallback JWT
   const { data: queryData } = useQuery({
     queryKey: QUERY_KEYS.litigiosCalendario,
-    queryFn: () => onFetchAction(),
+    queryFn: async () => {
+      const res = await onFetchAction();
+      if (res.items.length > 0) return res;
+      return (await fetchCalendarioLitigiosBrowser()) ?? res;
+    },
     initialData: { items: initialItems, kpis: initialKpis },
     staleTime: 5 * 60 * 1000,
   });

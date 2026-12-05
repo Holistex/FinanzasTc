@@ -29,6 +29,8 @@ import {
   YAxis,
 } from "recharts";
 import { FacturaVenta, MantenedorON } from "@/types/database.types";
+import { fetchAllAuthenticated } from "@/lib/fetchAllAuthenticated";
+import { fetchFacturasVentasBrowser } from "@/lib/supabaseBrowserData";
 import { LOGO_TENSACON_BASE64 } from "@/lib/pdf/logo-tensacon";
 import {
   calculateDueDateInfo,
@@ -370,9 +372,55 @@ function renderHorizontalMillionsLabel(props: {
 const PAGE_SIZE = 30;
 
 export function ReportesVentasClient({
-  facturas,
-  catalogoOn,
+  facturas: initialFacturas,
+  catalogoOn: initialCatalogoOn,
 }: ReportesVentasClientProps) {
+  const [facturas, setFacturas] = useState<FacturaVenta[]>(initialFacturas);
+  const [catalogoOn, setCatalogoOn] = useState<MantenedorON[]>(initialCatalogoOn);
+
+  useEffect(() => {
+    if (initialFacturas.length > 0) {
+      setFacturas(initialFacturas);
+    }
+    if (initialCatalogoOn.length > 0) {
+      setCatalogoOn(initialCatalogoOn);
+    }
+  }, [initialFacturas, initialCatalogoOn]);
+
+  useEffect(() => {
+    if (initialFacturas.length > 0 && initialCatalogoOn.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const [browserRes, onRows] = await Promise.all([
+          initialFacturas.length === 0
+            ? fetchFacturasVentasBrowser()
+            : Promise.resolve(null),
+          initialCatalogoOn.length === 0
+            ? fetchAllAuthenticated<MantenedorON>("mantenedor_on", { select: "*" })
+            : Promise.resolve([]),
+        ]);
+        if (!active) return;
+        if (browserRes && browserRes.allFacturas.length > 0) {
+          setFacturas(browserRes.allFacturas);
+        }
+        if (onRows.length > 0) {
+          setCatalogoOn(
+            [...onRows].sort((a, b) =>
+              String(a.codigo_on || "").localeCompare(String(b.codigo_on || ""), "es", {
+                numeric: true,
+              })
+            )
+          );
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialFacturas.length, initialCatalogoOn.length]);
   const [yearFilter, setYearFilter] = useState<string>("TODOS");
   const [onFilter, setOnFilter] = useState<string>("TODAS");
   const [clienteFilter, setClienteFilter] = useState<string>("TODOS");

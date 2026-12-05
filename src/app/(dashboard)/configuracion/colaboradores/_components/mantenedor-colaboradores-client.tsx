@@ -34,6 +34,7 @@ import {
   SincronizacionColaboradoresSummary,
 } from "@/actions/colaboradores.actions";
 import { cn, formatRutDisplay } from "@/lib/utils";
+import { fetchAllAuthenticated } from "@/lib/fetchAllAuthenticated";
 import { TiposPagoTab } from "./tipos-pago-tab";
 
 interface MantenedorColaboradoresClientProps {
@@ -51,10 +52,52 @@ export function MantenedorColaboradoresClient({
 }: MantenedorColaboradoresClientProps) {
   const router = useRouter();
   const [activeMainTab, setActiveMainTab] = useState<"COLABORADORES" | "TIPOS_PAGO">("COLABORADORES");
+  const [allData, setAllData] = useState<MantenedorColaborador[]>(initialData);
   const [data, setData] = useState<MantenedorColaborador[]>(initialData);
+  const [tiposPago, setTiposPago] = useState<MantenedorTipoPago[]>(initialTiposPago);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVO" | "INACTIVO">("ALL");
   const [currentPage, setCurrentPage] = useState(1);
+
+  useEffect(() => {
+    if (initialData.length > 0 && initialTiposPago.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const [colabRows, tiposRows] = await Promise.all([
+          initialData.length === 0
+            ? fetchAllAuthenticated<MantenedorColaborador>("mantenedor_colaboradores", {
+                select: "*",
+              })
+            : Promise.resolve([]),
+          initialTiposPago.length === 0
+            ? fetchAllAuthenticated<MantenedorTipoPago>("mantenedor_tipos_pago", {
+                select: "*",
+              })
+            : Promise.resolve([]),
+        ]);
+        if (!active) return;
+        if (colabRows.length > 0) {
+          const sorted = [...colabRows].sort((a, b) =>
+            String(a.nombre || "").localeCompare(String(b.nombre || ""), "es")
+          );
+          setAllData(sorted);
+          setData(sorted);
+        }
+        if (tiposRows.length > 0) {
+          const sortedTipos = [...tiposRows].sort((a, b) =>
+            String(a.nombre || "").localeCompare(String(b.nombre || ""), "es")
+          );
+          setTiposPago(sortedTipos);
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialData.length, initialTiposPago.length]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -84,7 +127,21 @@ export function MantenedorColaboradoresClient({
     setSearchTerm(q);
     startTransition(async () => {
       const res = await getColaboradoresAction(q);
-      setData(res);
+      if (res.length > 0) {
+        setData(res);
+        return;
+      }
+      const term = q.trim().toLowerCase();
+      setData(
+        !term
+          ? allData
+          : allData.filter(
+              (c) =>
+                (c.rut || "").toLowerCase().includes(term) ||
+                (c.nombre || "").toLowerCase().includes(term) ||
+                (c.cargo || "").toLowerCase().includes(term)
+            )
+      );
     });
   };
 
@@ -349,7 +406,7 @@ export function MantenedorColaboradoresClient({
       </div>
 
       {activeMainTab === "TIPOS_PAGO" ? (
-        <TiposPagoTab initialTiposPago={initialTiposPago} />
+        <TiposPagoTab initialTiposPago={tiposPago} />
       ) : (
         <>
 

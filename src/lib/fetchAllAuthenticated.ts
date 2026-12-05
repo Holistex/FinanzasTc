@@ -1,4 +1,72 @@
+import type { Session } from "@supabase/supabase-js";
 import { supabaseBrowser } from "./supabaseBrowser";
+
+/**
+ * Espera brevemente a que la sesión JWT de supabaseBrowser termine de hidratarse
+ * si acaba de montar la página; retorna de inmediato si ya está disponible.
+ */
+export async function waitForAuthenticatedSession(): Promise<Session | null> {
+  try {
+    const {
+      data: { session },
+    } = await supabaseBrowser.auth.getSession();
+    if (session?.access_token) {
+      return session;
+    }
+  } catch {
+    return null;
+  }
+
+  return new Promise<Session | null>((resolve) => {
+    let settled = false;
+    let subscription: { unsubscribe: () => void } | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let maxTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = (result: Session | null) => {
+      if (settled) return;
+      settled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      if (maxTimer) clearTimeout(maxTimer);
+      try {
+        subscription?.unsubscribe();
+      } catch {
+        // ignore
+      }
+      resolve(result);
+    };
+
+    try {
+      const { data } = supabaseBrowser.auth.onAuthStateChange(
+        (_event, nextSession) => {
+          if (nextSession?.access_token) {
+            finish(nextSession);
+          }
+        }
+      );
+      subscription = data.subscription;
+    } catch {
+      // ignore subscription error
+    }
+
+    retryTimer = setTimeout(async () => {
+      try {
+        const {
+          data: { session: retrySession },
+        } = await supabaseBrowser.auth.getSession();
+        if (retrySession?.access_token) {
+          finish(retrySession);
+        }
+      } catch {
+        // ignore
+      }
+    }, 150);
+
+    maxTimer = setTimeout(() => {
+      finish(null);
+    }, 500);
+  });
+}
 
 export async function fetchAllAuthenticated<T = unknown>(
   table: string,
@@ -9,13 +77,11 @@ export async function fetchAllAuthenticated<T = unknown>(
     filters?: (query: any) => any;
   }
 ): Promise<T[]> {
-  const {
-    data: { session },
-  } = await supabaseBrowser.auth.getSession();
+  const session = await waitForAuthenticatedSession();
   if (!session || !session.access_token) return [];
 
   const selectCols = options?.select || "*";
-  const orderCol = options?.orderBy === undefined ? "created_at" : options.orderBy;
+  let activeOrderCol = options?.orderBy ?? null;
   const asc = options?.ascending ?? false;
 
   let allRows: T[] = [];
@@ -23,21 +89,24 @@ export async function fetchAllAuthenticated<T = unknown>(
   const step = 1000;
 
   while (true) {
-    let query = supabaseBrowser
-      .from(table)
-      .select(selectCols)
-      .range(from, from + step - 1);
+    let query = supabaseBrowser.from(table).select(selectCols);
 
     if (options?.filters) {
       query = options.filters(query);
     }
 
-    if (orderCol) {
-      query = query.order(orderCol, { ascending: asc });
+    if (activeOrderCol) {
+      query = query.order(activeOrderCol, { ascending: asc });
     }
+
+    query = query.range(from, from + step - 1);
 
     const { data, error } = await query;
     if (error) {
+      if (from === 0 && activeOrderCol) {
+        activeOrderCol = null;
+        continue;
+      }
       console.error(`[fetchAllAuthenticated] Error en ${table}:`, error.message);
       break;
     }

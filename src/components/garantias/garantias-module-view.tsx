@@ -2,6 +2,7 @@
 
 import React, { useState, useTransition, useMemo, useEffect } from "react";
 import { fetchGarantiasBrowser } from "@/lib/supabaseBrowserData";
+import { fetchAllAuthenticated } from "@/lib/fetchAllAuthenticated";
 import {
   TablePagination,
   GLOBAL_PAGE_SIZE,
@@ -163,11 +164,11 @@ export function GarantiasModuleView({
   tipo,
   initialItems,
   initialKpis,
-  mandantes,
-  companias,
-  catalogoOn = [],
-  bancos = [],
-  estadosGestion = [],
+  mandantes: initialMandantes,
+  companias: initialCompanias,
+  catalogoOn: initialCatalogoOn = [],
+  bancos: initialBancos = [],
+  estadosGestion: initialEstadosGestion = [],
   onFetchAction,
   onUpsertAction,
   onRenovarAction,
@@ -179,6 +180,15 @@ export function GarantiasModuleView({
   const entityTitle = isBoleta ? "Boletas de Garantía" : "Pólizas de Garantía";
   const singleTitle = isBoleta ? "Boleta de Garantía" : "Póliza de Garantía";
   const emisorLabel = isBoleta ? "Banco Emisor" : "Compañía Aseguradora";
+
+  const [mandantes, setMandantes] = useState<MantenedorMandante[]>(initialMandantes);
+  const [companias, setCompanias] = useState<MantenedorCompania[]>(initialCompanias);
+  const [catalogoOn, setCatalogoOn] = useState<MantenedorON[]>(initialCatalogoOn);
+  const [bancos, setBancos] = useState<MantenedorBanco[]>(initialBancos);
+  const [estadosGestion, setEstadosGestion] = useState<MantenedorEstadoGarantia[]>(
+    initialEstadosGestion
+  );
+
   const estadosGestionDisponibles: string[] =
     estadosGestion && estadosGestion.length > 0
       ? estadosGestion.map((e) => e.nombre)
@@ -187,10 +197,14 @@ export function GarantiasModuleView({
   const queryClient = useQueryClient();
   const queryKey = isBoleta ? QUERY_KEYS.garantiasBoletas : QUERY_KEYS.garantiasPolizas;
 
-  // Caché dinámico de TanStack Query para render instantáneo (<1ms) y revalidación en segundo plano
+  // Caché dinámico de TanStack Query para render instantáneo (<1ms) y revalidación con fallback JWT
   const { data: queryData } = useQuery({
     queryKey,
-    queryFn: () => onFetchAction({ moneda: "TODAS" }),
+    queryFn: async () => {
+      const res = await onFetchAction({ moneda: "TODAS" });
+      if (res.items.length > 0) return res;
+      return (await fetchGarantiasBrowser(tipo)) ?? res;
+    },
     initialData: { items: initialItems, kpis: initialKpis },
     staleTime: 5 * 60 * 1000,
   });
@@ -201,14 +215,91 @@ export function GarantiasModuleView({
   }>({ items: initialItems, kpis: initialKpis });
 
   useEffect(() => {
-    if (initialItems.length > 0) return;
+    if (
+      initialItems.length > 0 &&
+      initialMandantes.length > 0 &&
+      initialCompanias.length > 0 &&
+      initialCatalogoOn.length > 0
+    ) {
+      return;
+    }
     let active = true;
     (async () => {
       try {
-        const browserRes = await fetchGarantiasBrowser(tipo);
-        if (browserRes && active) {
+        const [browserRes, manRows, compRows, onRows, banRows, estRows] =
+          await Promise.all([
+            initialItems.length === 0
+              ? fetchGarantiasBrowser(tipo)
+              : Promise.resolve(null),
+            initialMandantes.length === 0
+              ? fetchAllAuthenticated<MantenedorMandante>("mantenedor_mandantes", {
+                  select: "*",
+                })
+              : Promise.resolve([]),
+            initialCompanias.length === 0
+              ? fetchAllAuthenticated<MantenedorCompania>("mantenedor_companias", {
+                  select: "*",
+                })
+              : Promise.resolve([]),
+            initialCatalogoOn.length === 0
+              ? fetchAllAuthenticated<MantenedorON>("mantenedor_on", { select: "*" })
+              : Promise.resolve([]),
+            initialBancos.length === 0
+              ? fetchAllAuthenticated<MantenedorBanco>("mantenedor_bancos", {
+                  select: "*",
+                })
+              : Promise.resolve([]),
+            initialEstadosGestion.length === 0
+              ? fetchAllAuthenticated<MantenedorEstadoGarantia>(
+                  "mantenedor_estados_garantias",
+                  {
+                    select: "*",
+                    filters: (q) => q.eq("tipo_documento", tipo),
+                  }
+                )
+              : Promise.resolve([]),
+          ]);
+        if (!active) return;
+        if (browserRes) {
           setLocalData(browserRes);
           queryClient.setQueryData(queryKey, browserRes);
+        }
+        if (manRows.length > 0) {
+          setMandantes(
+            manRows
+              .map((m: any) => ({ ...m, rut: m.rut || m.rut_mandante || "" }))
+              .sort((a, b) => a.razon_social.localeCompare(b.razon_social, "es"))
+          );
+        }
+        if (compRows.length > 0) {
+          setCompanias(
+            compRows
+              .map((c: any) => ({ ...c, rut: c.rut || c.rut_compania || "" }))
+              .sort((a, b) => a.razon_social.localeCompare(b.razon_social, "es"))
+          );
+        }
+        if (onRows.length > 0) {
+          setCatalogoOn(
+            [...onRows].sort((a, b) =>
+              String(a.codigo_on || "").localeCompare(String(b.codigo_on || ""), "es", {
+                numeric: true,
+              })
+            )
+          );
+        }
+        if (banRows.length > 0) {
+          setBancos(
+            [...banRows].sort((a, b) =>
+              String(a.nombre || "").localeCompare(String(b.nombre || ""), "es")
+            )
+          );
+        }
+        if (estRows.length > 0) {
+          setEstadosGestion(
+            [...estRows]
+              .filter((e) => e.activo !== false)
+              .sort((a, b) => Number(a.orden || 0) - Number(b.orden || 0))
+          );
         }
       } catch {
         // Silencioso
@@ -217,7 +308,17 @@ export function GarantiasModuleView({
     return () => {
       active = false;
     };
-  }, [initialItems.length, tipo, queryClient, queryKey]);
+  }, [
+    initialItems.length,
+    initialMandantes.length,
+    initialCompanias.length,
+    initialCatalogoOn.length,
+    initialBancos.length,
+    initialEstadosGestion.length,
+    tipo,
+    queryClient,
+    queryKey,
+  ]);
 
   const items = queryData?.items ?? localData.items;
   const kpis = queryData?.kpis ?? localData.kpis;

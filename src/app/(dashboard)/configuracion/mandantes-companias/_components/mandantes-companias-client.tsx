@@ -46,6 +46,7 @@ import {
   eliminarEstadoGarantiaAction,
 } from "@/actions/garantias-mantenedores.actions";
 import { cn, formatDateCL, formatRutDisplay } from "@/lib/utils";
+import { fetchAllAuthenticated } from "@/lib/fetchAllAuthenticated";
 
 interface MandantesCompaniasClientProps {
   initialMandantes: MantenedorMandante[];
@@ -65,6 +66,15 @@ export function MandantesCompaniasClient({
   const [activeTab, setActiveTab] = useState<
     "MANDANTES" | "COMPANIAS" | "ESTADOS_BOLETAS" | "ESTADOS_POLIZAS"
   >("MANDANTES");
+  const [allEstadosBoletas, setAllEstadosBoletas] =
+    useState<MantenedorEstadoGarantia[]>(initialEstadosBoletas);
+  const [allEstadosPolizas, setAllEstadosPolizas] =
+    useState<MantenedorEstadoGarantia[]>(initialEstadosPolizas);
+  const [allMandantes, setAllMandantes] =
+    useState<MantenedorMandante[]>(initialMandantes);
+  const [allCompanias, setAllCompanias] =
+    useState<MantenedorCompania[]>(initialCompanias);
+
   const [estadosBoletas, setEstadosBoletas] =
     useState<MantenedorEstadoGarantia[]>(initialEstadosBoletas);
   const [estadosPolizas, setEstadosPolizas] =
@@ -88,6 +98,94 @@ export function MandantesCompaniasClient({
   const [searchMandantes, setSearchMandantes] = useState("");
   const [searchCompanias, setSearchCompanias] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
+
+  useEffect(() => {
+    if (
+      initialMandantes.length > 0 &&
+      initialCompanias.length > 0 &&
+      initialEstadosBoletas.length > 0 &&
+      initialEstadosPolizas.length > 0
+    ) {
+      return;
+    }
+    let active = true;
+    (async () => {
+      try {
+        const [manRows, compRows, estRows] = await Promise.all([
+          initialMandantes.length === 0
+            ? fetchAllAuthenticated<Record<string, unknown>>(
+                "mantenedor_mandantes",
+                { select: "*" }
+              )
+            : Promise.resolve([]),
+          initialCompanias.length === 0
+            ? fetchAllAuthenticated<Record<string, unknown>>(
+                "mantenedor_companias",
+                { select: "*" }
+              )
+            : Promise.resolve([]),
+          initialEstadosBoletas.length === 0 || initialEstadosPolizas.length === 0
+            ? fetchAllAuthenticated<MantenedorEstadoGarantia>(
+                "mantenedor_estados_garantias",
+                { select: "*" }
+              )
+            : Promise.resolve([]),
+        ]);
+        if (!active) return;
+        if (manRows.length > 0) {
+          const normalized = manRows
+            .map((m) => ({
+              ...(m as unknown as MantenedorMandante),
+              rut: String(m.rut || m.rut_mandante || ""),
+            }))
+            .sort((a, b) =>
+              a.razon_social.localeCompare(b.razon_social, "es")
+            );
+          setAllMandantes(normalized);
+          setMandantes(normalized);
+        }
+        if (compRows.length > 0) {
+          const normalized = compRows
+            .map((c) => ({
+              ...(c as unknown as MantenedorCompania),
+              rut: String(c.rut || c.rut_compania || ""),
+            }))
+            .sort((a, b) =>
+              a.razon_social.localeCompare(b.razon_social, "es")
+            );
+          setAllCompanias(normalized);
+          setCompanias(normalized);
+        }
+        if (estRows.length > 0) {
+          const sortEst = (list: MantenedorEstadoGarantia[]) =>
+            [...list].sort((a, b) => {
+              const ord = Number(a.orden || 0) - Number(b.orden || 0);
+              return ord !== 0 ? ord : a.nombre.localeCompare(b.nombre, "es");
+            });
+          if (initialEstadosBoletas.length === 0) {
+            const bol = sortEst(estRows.filter((e) => e.tipo_documento === "BOLETA"));
+            setAllEstadosBoletas(bol);
+            setEstadosBoletas(bol);
+          }
+          if (initialEstadosPolizas.length === 0) {
+            const pol = sortEst(estRows.filter((e) => e.tipo_documento === "POLIZA"));
+            setAllEstadosPolizas(pol);
+            setEstadosPolizas(pol);
+          }
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [
+    initialMandantes.length,
+    initialCompanias.length,
+    initialEstadosBoletas.length,
+    initialEstadosPolizas.length,
+  ]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -124,7 +222,21 @@ export function MandantesCompaniasClient({
     setSearchMandantes(q);
     startTransition(async () => {
       const res = await getMandantesAction(q);
-      setMandantes(res);
+      if (res.length > 0) {
+        setMandantes(res);
+        return;
+      }
+      const term = q.trim().toLowerCase();
+      setMandantes(
+        !term
+          ? allMandantes
+          : allMandantes.filter(
+              (m) =>
+                (m.rut_mandante || m.rut || "").toLowerCase().includes(term) ||
+                m.razon_social.toLowerCase().includes(term) ||
+                (m.contacto_nombre || "").toLowerCase().includes(term)
+            )
+      );
     });
   };
 
@@ -169,7 +281,31 @@ export function MandantesCompaniasClient({
       });
 
       const updated = await getMandantesAction(searchMandantes);
-      setMandantes(updated);
+      if (updated.length > 0) {
+        setMandantes(updated);
+      } else {
+        const rows = await fetchAllAuthenticated<Record<string, unknown>>(
+          "mantenedor_mandantes",
+          { select: "*" }
+        );
+        const normalized = rows
+          .map((m) => ({
+            ...(m as unknown as MantenedorMandante),
+            rut: String(m.rut || m.rut_mandante || ""),
+          }))
+          .sort((a, b) => a.razon_social.localeCompare(b.razon_social, "es"));
+        setAllMandantes(normalized);
+        const term = searchMandantes.trim().toLowerCase();
+        setMandantes(
+          !term
+            ? normalized
+            : normalized.filter(
+                (m) =>
+                  (m.rut_mandante || m.rut || "").toLowerCase().includes(term) ||
+                  m.razon_social.toLowerCase().includes(term)
+              )
+        );
+      }
       setIsMandanteModalOpen(false);
     } catch (err: any) {
       setFormError(err.message || "Error al guardar el Mandante.");
@@ -199,7 +335,21 @@ export function MandantesCompaniasClient({
     setSearchCompanias(q);
     startTransition(async () => {
       const res = await getCompaniasAction(q);
-      setCompanias(res);
+      if (res.length > 0) {
+        setCompanias(res);
+        return;
+      }
+      const term = q.trim().toLowerCase();
+      setCompanias(
+        !term
+          ? allCompanias
+          : allCompanias.filter(
+              (c) =>
+                (c.rut_compania || c.rut || "").toLowerCase().includes(term) ||
+                c.razon_social.toLowerCase().includes(term) ||
+                (c.contacto_nombre || "").toLowerCase().includes(term)
+            )
+      );
     });
   };
 
@@ -244,7 +394,31 @@ export function MandantesCompaniasClient({
       });
 
       const updated = await getCompaniasAction(searchCompanias);
-      setCompanias(updated);
+      if (updated.length > 0) {
+        setCompanias(updated);
+      } else {
+        const rows = await fetchAllAuthenticated<Record<string, unknown>>(
+          "mantenedor_companias",
+          { select: "*" }
+        );
+        const normalized = rows
+          .map((c) => ({
+            ...(c as unknown as MantenedorCompania),
+            rut: String(c.rut || c.rut_compania || ""),
+          }))
+          .sort((a, b) => a.razon_social.localeCompare(b.razon_social, "es"));
+        setAllCompanias(normalized);
+        const term = searchCompanias.trim().toLowerCase();
+        setCompanias(
+          !term
+            ? normalized
+            : normalized.filter(
+                (c) =>
+                  (c.rut_compania || c.rut || "").toLowerCase().includes(term) ||
+                  c.razon_social.toLowerCase().includes(term)
+              )
+        );
+      }
       setIsCompaniaModalOpen(false);
     } catch (err: any) {
       setFormError(err.message || "Error al guardar la Compañía.");
@@ -268,10 +442,35 @@ export function MandantesCompaniasClient({
       tipoDocumento: tipoDoc,
       searchQuery: q,
     });
+    if (res.length > 0) {
+      if (tipoDoc === "BOLETA") {
+        setEstadosBoletas(res);
+      } else {
+        setEstadosPolizas(res);
+      }
+      return;
+    }
+    const browserRows = await fetchAllAuthenticated<MantenedorEstadoGarantia>(
+      "mantenedor_estados_garantias",
+      {
+        select: "*",
+        filters: (qr) => qr.eq("tipo_documento", tipoDoc),
+      }
+    );
+    const sorted = [...browserRows].sort((a, b) => {
+      const ord = Number(a.orden || 0) - Number(b.orden || 0);
+      return ord !== 0 ? ord : a.nombre.localeCompare(b.nombre, "es");
+    });
+    const term = q.trim().toLowerCase();
+    const filtered = !term
+      ? sorted
+      : sorted.filter((r) => r.nombre.toLowerCase().includes(term));
     if (tipoDoc === "BOLETA") {
-      setEstadosBoletas(res);
+      setAllEstadosBoletas(sorted);
+      setEstadosBoletas(filtered);
     } else {
-      setEstadosPolizas(res);
+      setAllEstadosPolizas(sorted);
+      setEstadosPolizas(filtered);
     }
   };
 

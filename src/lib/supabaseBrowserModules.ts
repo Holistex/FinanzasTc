@@ -68,22 +68,15 @@ export async function fetchHistoricoPagosComprasBrowser(): Promise<{
     fetchAllAuthenticated<Record<string, unknown>>("facturas_compras", {
       select:
         "id, folio, tipo_doc, rut_proveedor, razon_social, monto_total, estado, modalidad_pago, condicion_pago, fecha_docto, updated_at, created_at, colaborador_id, on_proyecto, observacion_tc, numero_cheque, banco_emisor",
-      orderBy: "fecha_docto",
-      ascending: false,
     }),
     fetchAllAuthenticated<Record<string, unknown>>("pagos_facturas_compras", {
       select: "*",
-      orderBy: "created_at",
-      ascending: false,
     }),
     fetchAllAuthenticated<Record<string, unknown>>("pagos_compras", {
       select: "*",
-      orderBy: "created_at",
-      ascending: false,
     }),
     fetchAllAuthenticated<Record<string, unknown>>("mantenedor_colaboradores", {
       select: "id, nombre",
-      orderBy: null,
     }),
   ]);
 
@@ -255,18 +248,13 @@ export async function fetchCompromisosComprasBrowser(): Promise<CompromisosCompr
   const [viewRows, supaCuotas, supaComps] = await Promise.all([
     fetchAllAuthenticated<Record<string, unknown>>("vista_compromisos_compras", {
       select: "*",
-      orderBy: "fecha_vencimiento",
-      ascending: true,
     }),
     fetchAllAuthenticated<Record<string, unknown>>("litigios_cuotas_comparendo", {
       select: "*",
-      orderBy: "fecha_vencimiento_cuota",
-      ascending: true,
       filters: (q) => q.eq("estado_cuota", "PENDIENTE"),
     }),
     fetchAllAuthenticated<Record<string, unknown>>("litigios_comparendos", {
       select: "id, nombre_trabajador, rut_trabajador",
-      orderBy: null,
     }),
   ]);
 
@@ -440,13 +428,9 @@ export async function fetchLitigiosMultasBrowser(): Promise<{
   const [multas, enunciados] = await Promise.all([
     fetchAllAuthenticated<LitigioMulta>("litigios_multas", {
       select: "*",
-      orderBy: "fecha_resolucion",
-      ascending: false,
     }),
     fetchAllAuthenticated<LitigioMultaEnunciado>("litigios_multas_enunciados", {
       select: "*",
-      orderBy: "created_at",
-      ascending: true,
     }),
   ]);
 
@@ -459,10 +443,16 @@ export async function fetchLitigiosMultasBrowser(): Promise<{
     enunMap.set(e.multa_id, list);
   }
 
-  const items: LitigioMulta[] = multas.map((m) => ({
-    ...m,
-    enunciados: enunMap.get(m.id) || [],
-  }));
+  const items: LitigioMulta[] = [...multas]
+    .sort((a, b) =>
+      String(b.fecha_resolucion || "").localeCompare(String(a.fecha_resolucion || ""))
+    )
+    .map((m) => ({
+      ...m,
+      enunciados: (enunMap.get(m.id) || []).sort((a, b) =>
+        String(a.created_at || "").localeCompare(String(b.created_at || ""))
+      ),
+    }));
 
   const kpis: LitigiosMultasKpis = {
     totalMultas: items.length,
@@ -492,13 +482,9 @@ export async function fetchLitigiosJuiciosBrowser(): Promise<{
   const [juicios, audiencias] = await Promise.all([
     fetchAllAuthenticated<LitigioJuicio>("litigios_juicios", {
       select: "*",
-      orderBy: "created_at",
-      ascending: false,
     }),
     fetchAllAuthenticated<LitigioAudienciaJuicio>("litigios_audiencias_juicio", {
       select: "*",
-      orderBy: "fecha_audiencia",
-      ascending: true,
     }),
   ]);
 
@@ -511,11 +497,46 @@ export async function fetchLitigiosJuiciosBrowser(): Promise<{
     audMap.set(a.juicio_id, list);
   }
 
-  const items: LitigioJuicio[] = juicios.map((j) => ({
-    ...j,
-    cuantia_clp: j.cuantia_clp ?? j.cuantia,
-    audiencias: audMap.get(j.id) || [],
-  }));
+  const items: LitigioJuicio[] = [...juicios]
+    .sort((a, b) =>
+      String(b.created_at || "").localeCompare(String(a.created_at || ""))
+    )
+    .map((j) => {
+      const cuantiaClp =
+        j.cuantia_clp !== undefined ? Number(j.cuantia_clp) : Number(j.cuantia || 0);
+      let juicAudiencias = [...(audMap.get(j.id) || [])];
+      if (juicAudiencias.length === 0) {
+        if (j.primera_audiencia_fecha) {
+          juicAudiencias.push({
+            id: `aud-leg-1-${j.id}`,
+            juicio_id: j.id,
+            numero_audiencia: 1,
+            fecha_audiencia: j.primera_audiencia_fecha,
+            resultado_dictamen: j.primera_audiencia_resultado || "Audiencia registrada",
+            created_at: j.created_at || new Date().toISOString(),
+          });
+        }
+        if (j.segunda_audiencia_fecha) {
+          juicAudiencias.push({
+            id: `aud-leg-2-${j.id}`,
+            juicio_id: j.id,
+            numero_audiencia: 2,
+            fecha_audiencia: j.segunda_audiencia_fecha,
+            resultado_dictamen: j.segunda_audiencia_resultado || "Audiencia registrada",
+            created_at: j.created_at || new Date().toISOString(),
+          });
+        }
+      }
+      juicAudiencias.sort((a, b) =>
+        String(a.fecha_audiencia || "").localeCompare(String(b.fecha_audiencia || ""))
+      );
+      return {
+        ...j,
+        cuantia_clp: cuantiaClp,
+        cuantia: cuantiaClp,
+        audiencias: juicAudiencias,
+      };
+    });
 
   const kpis: LitigiosJuiciosKpis = {
     totalJuicios: items.length,
@@ -545,13 +566,9 @@ export async function fetchLitigiosComparendosBrowser(): Promise<{
   const [comparendos, cuotas] = await Promise.all([
     fetchAllAuthenticated<LitigioComparendo>("litigios_comparendos", {
       select: "*",
-      orderBy: "fecha_comparendo",
-      ascending: false,
     }),
     fetchAllAuthenticated<CuotaComparendo>("litigios_cuotas_comparendo", {
       select: "*",
-      orderBy: "numero_cuota",
-      ascending: true,
     }),
   ]);
 
@@ -564,10 +581,16 @@ export async function fetchLitigiosComparendosBrowser(): Promise<{
     cuotasMap.set(c.comparendo_id, list);
   }
 
-  const items: LitigioComparendo[] = comparendos.map((comp) => ({
-    ...comp,
-    cuotas: cuotasMap.get(comp.id) || [],
-  }));
+  const items: LitigioComparendo[] = [...comparendos]
+    .sort((a, b) =>
+      String(b.fecha_comparendo || "").localeCompare(String(a.fecha_comparendo || ""))
+    )
+    .map((comp) => ({
+      ...comp,
+      cuotas: [...(cuotasMap.get(comp.id) || [])].sort(
+        (a, b) => Number(a.numero_cuota || 0) - Number(b.numero_cuota || 0)
+      ),
+    }));
 
   let montoPendiente = 0;
   let montoSaldado = 0;
@@ -607,16 +630,16 @@ export async function fetchCalendarioLitigiosBrowser(): Promise<{
 } | null> {
   if (!(await hasBrowserAuthSession())) return null;
 
-  const items = await fetchAllAuthenticated<EventoCalendarioLitigio>(
+  const itemsRaw = await fetchAllAuthenticated<EventoCalendarioLitigio>(
     "vista_calendario_litigios",
-    {
-      select: "*",
-      orderBy: "fecha_evento",
-      ascending: true,
-    }
+    { select: "*" }
   );
 
-  if (items.length === 0) return null;
+  if (itemsRaw.length === 0) return null;
+
+  const items = [...itemsRaw].sort((a, b) =>
+    String(a.fecha_evento || "").localeCompare(String(b.fecha_evento || ""))
+  );
 
   const currentMonth = new Date().toISOString().slice(0, 7);
   return {
@@ -640,14 +663,10 @@ export async function fetchMatchFlexlineBrowser(): Promise<MatchFlexlineResponse
     fetchAllAuthenticated<FacturaCompraMatchSource>("facturas_compras", {
       select:
         "id, tipo_doc, folio, rut_proveedor, razon_social, fecha_docto, periodo_libro, condicion_pago, monto_total",
-      orderBy: "id",
-      ascending: true,
     }),
     fetchAllAuthenticated<FlexlineImportRow>("compras_flexline_import", {
       select:
         "id, key2_original, key2_normalizada, documento_flexline, rut_proveedor, nombre_proveedor, folio_flexline, fecha_emision, fecha_vencimiento, monto_total, periodo_libro, observacion, fecha_carga",
-      orderBy: "id",
-      ascending: true,
     }),
   ]);
 

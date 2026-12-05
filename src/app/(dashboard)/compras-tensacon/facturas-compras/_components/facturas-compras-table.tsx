@@ -172,10 +172,10 @@ function getEmptyMessage(tab: TabCompras) {
 export function FacturasComprasTable({
   initialData,
   initialKpis,
-  factoringProveedores,
-  empresasConfirming,
-  colaboradores = [],
-  catalogoOn = [],
+  factoringProveedores: initialFactoringProveedores,
+  empresasConfirming: initialEmpresasConfirming,
+  colaboradores: initialColaboradores = [],
+  catalogoOn: initialCatalogoOn = [],
   initialNeteos = [],
   initialFacNcCount = 0,
   userSession,
@@ -337,6 +337,15 @@ export function FacturasComprasTable({
   const [kpis, setKpis] = useState<ComprasKPIs>(initialKpis);
   const [neteos, setNeteos] = useState<NeteoCompra[]>(initialNeteos);
   const [facNcCount, setFacNcCount] = useState<number>(initialFacNcCount);
+  const [factoringProveedores, setFactoringProveedores] = useState<
+    EmpresaFactoringProveedor[]
+  >(initialFactoringProveedores);
+  const [empresasConfirming, setEmpresasConfirming] = useState<
+    EmpresaConfirming[]
+  >(initialEmpresasConfirming);
+  const [colaboradores, setColaboradores] =
+    useState<MantenedorColaborador[]>(initialColaboradores);
+  const [catalogoOn, setCatalogoOn] = useState<MantenedorON[]>(initialCatalogoOn);
 
   useEffect(() => {
     if (initialData.length > 0) return;
@@ -349,6 +358,18 @@ export function FacturasComprasTable({
           setKpis(browserRes.kpis);
           setNeteos(browserRes.neteos);
           setFacNcCount(browserRes.facNcCount);
+          if (browserRes.factoringProveedores.length > 0) {
+            setFactoringProveedores(browserRes.factoringProveedores);
+          }
+          if (browserRes.empresasConfirming.length > 0) {
+            setEmpresasConfirming(browserRes.empresasConfirming);
+          }
+          if (browserRes.colaboradores.length > 0) {
+            setColaboradores(browserRes.colaboradores);
+          }
+          if (browserRes.catalogoOn.length > 0) {
+            setCatalogoOn(browserRes.catalogoOn);
+          }
         }
       } catch {
         // Silencioso
@@ -413,10 +434,44 @@ export function FacturasComprasTable({
   const handleRefresh = () => {
     startTransition(async () => {
       const response = await getFacturasComprasAction();
-      setData(response.data);
-      setKpis(response.kpis);
-      setNeteos(response.neteos || []);
-      setFacNcCount(response.facNcCount || 0);
+      if (response.data.length > 0) {
+        setData(response.data);
+        setKpis(response.kpis);
+        setNeteos(response.neteos || []);
+        setFacNcCount(response.facNcCount || 0);
+        if (response.factoringProveedores?.length > 0) {
+          setFactoringProveedores(response.factoringProveedores);
+        }
+        if (response.empresasConfirming?.length > 0) {
+          setEmpresasConfirming(response.empresasConfirming);
+        }
+        if (response.colaboradores?.length > 0) {
+          setColaboradores(response.colaboradores);
+        }
+        if (response.catalogoOn?.length > 0) {
+          setCatalogoOn(response.catalogoOn);
+        }
+      } else {
+        const browserRes = await fetchFacturasComprasBrowser();
+        if (browserRes) {
+          setData(browserRes.data);
+          setKpis(browserRes.kpis);
+          setNeteos(browserRes.neteos);
+          setFacNcCount(browserRes.facNcCount);
+          if (browserRes.factoringProveedores.length > 0) {
+            setFactoringProveedores(browserRes.factoringProveedores);
+          }
+          if (browserRes.empresasConfirming.length > 0) {
+            setEmpresasConfirming(browserRes.empresasConfirming);
+          }
+          if (browserRes.colaboradores.length > 0) {
+            setColaboradores(browserRes.colaboradores);
+          }
+          if (browserRes.catalogoOn.length > 0) {
+            setCatalogoOn(browserRes.catalogoOn);
+          }
+        }
+      }
     });
   };
 

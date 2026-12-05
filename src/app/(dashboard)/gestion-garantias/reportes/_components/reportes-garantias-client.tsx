@@ -227,8 +227,8 @@ function FoliosChips({ docs }: { docs: GarantiaItemWithRelations[] }) {
 }
 
 export function ReportesGarantiasClient({
-  polizas,
-  boletas,
+  polizas: initialPolizas,
+  boletas: initialBoletas,
 }: {
   polizas: GarantiaItemWithRelations[];
   boletas: GarantiaItemWithRelations[];
@@ -239,21 +239,26 @@ export function ReportesGarantiasClient({
   const [entidadFiltro, setEntidadFiltro] = useState<string>("TODAS");
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
 
-  const [polizasList, setPolizasList] = useState<GarantiaItemWithRelations[]>(polizas);
-  const [boletasList, setBoletasList] = useState<GarantiaItemWithRelations[]>(boletas);
+  const [polizas, setPolizas] = useState<GarantiaItemWithRelations[]>(initialPolizas);
+  const [boletas, setBoletas] = useState<GarantiaItemWithRelations[]>(initialBoletas);
 
   useEffect(() => {
-    if (polizas.length > 0 || boletas.length > 0) return;
+    if (initialPolizas.length > 0) setPolizas(initialPolizas);
+    if (initialBoletas.length > 0) setBoletas(initialBoletas);
+  }, [initialPolizas, initialBoletas]);
+
+  useEffect(() => {
+    if (initialPolizas.length > 0 && initialBoletas.length > 0) return;
     let active = true;
     (async () => {
       try {
         const [pRes, bRes] = await Promise.all([
-          fetchGarantiasBrowser("POLIZA"),
-          fetchGarantiasBrowser("BOLETA"),
+          initialPolizas.length === 0 ? fetchGarantiasBrowser("POLIZA") : Promise.resolve(null),
+          initialBoletas.length === 0 ? fetchGarantiasBrowser("BOLETA") : Promise.resolve(null),
         ]);
         if (!active) return;
-        if (pRes) setPolizasList(pRes.items);
-        if (bRes) setBoletasList(bRes.items);
+        if (pRes) setPolizas(pRes.items);
+        if (bRes) setBoletas(bRes.items);
       } catch {
         // Silencioso
       }
@@ -261,9 +266,9 @@ export function ReportesGarantiasClient({
     return () => {
       active = false;
     };
-  }, [polizas.length, boletas.length]);
+  }, [initialPolizas.length, initialBoletas.length]);
 
-  const baseTabItems = tab === "POLIZAS" ? polizasList : boletasList;
+  const baseTabItems = tab === "POLIZAS" ? polizas : boletas;
 
   const onOptions = useMemo(() => {
     const set = new Set<string>();

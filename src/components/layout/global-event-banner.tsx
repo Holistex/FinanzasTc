@@ -11,6 +11,7 @@ import {
 import { EventoPlataforma, TipoEventoPlataforma } from "@/types/database.types";
 import { cn } from "@/lib/utils";
 import { supabaseBrowser } from "@/lib/supabaseBrowser";
+import { waitForAuthenticatedSession } from "@/lib/fetchAllAuthenticated";
 
 const BANNER_STYLES: Record<
   TipoEventoPlataforma,
@@ -78,18 +79,20 @@ export function GlobalEventBanner({
     let active = true;
     (async () => {
       try {
-        const { data: sessionData } = await supabaseBrowser.auth.getSession();
-        if (!sessionData?.session) return;
+        const session = await waitForAuthenticatedSession();
+        if (!session) return;
         const nowIso = new Date().toISOString();
         const { data, error } = await supabaseBrowser
           .from("eventos_plataforma")
           .select("*")
           .eq("activo", true)
-          .lte("fecha_inicio", nowIso)
-          .gte("fecha_fin", nowIso)
-          .order("created_at", { ascending: false });
+          .lte("fecha_desde", nowIso)
+          .gte("fecha_hasta", nowIso);
         if (!error && data && active) {
-          setLocalEventos(data as EventoPlataforma[]);
+          const sorted = [...(data as EventoPlataforma[])].sort((a, b) =>
+            String(b.created_at || "").localeCompare(String(a.created_at || ""))
+          );
+          setLocalEventos(sorted);
         }
       } catch {
         // Silencioso en caso de falla de red

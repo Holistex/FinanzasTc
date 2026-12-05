@@ -48,8 +48,8 @@ async function loadReportesVentasData(): Promise<{
     ]);
 
     if (facturasRes.error) {
-      throw new Error(
-        `Error consultando facturas_ventas: ${facturasRes.error.message}`
+      console.warn(
+        `[reportes-ventas SSR] Error consultando facturas_ventas: ${facturasRes.error.message}`
       );
     }
 

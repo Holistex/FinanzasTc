@@ -21,6 +21,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { MantenedorON } from "@/types/database.types";
+import { fetchAllAuthenticated } from "@/lib/fetchAllAuthenticated";
 import {
   getMantenedorOnAction,
   upsertMantenedorOnAction,
@@ -39,12 +40,42 @@ export function MantenedorOnClient({
   canManage = false,
 }: MantenedorOnClientProps) {
   const router = useRouter();
+  const [allData, setAllData] = useState<MantenedorON[]>(initialData);
   const [data, setData] = useState<MantenedorON[]>(initialData);
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
-    setData(initialData);
+    if (initialData.length > 0) {
+      setAllData(initialData);
+      setData(initialData);
+    }
   }, [initialData]);
+
+  useEffect(() => {
+    if (initialData.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const rows = await fetchAllAuthenticated<MantenedorON>("mantenedor_on", {
+          select: "*",
+        });
+        if (rows.length > 0 && active) {
+          const sorted = [...rows].sort((a, b) =>
+            String(a.codigo_on || "").localeCompare(String(b.codigo_on || ""), "es", {
+              numeric: true,
+            })
+          );
+          setAllData(sorted);
+          setData(sorted);
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialData.length]);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVO" | "INACTIVO">("ALL");
   const [currentPage, setCurrentPage] = useState(1);
@@ -71,7 +102,26 @@ export function MantenedorOnClient({
     setSearchTerm(q);
     startTransition(async () => {
       const res = await getMantenedorOnAction(q);
-      setData(res);
+      if (res.length > 0 || allData.length === 0) {
+        if (res.length > 0) {
+          setData(res);
+          return;
+        }
+      }
+      const term = q.trim().toLowerCase();
+      if (!term) {
+        setData(allData);
+      } else {
+        setData(
+          allData.filter(
+            (o) =>
+              o.codigo_on.toLowerCase().includes(term) ||
+              (o.nombre_proyecto || "").toLowerCase().includes(term) ||
+              (o.cliente_mandante || "").toLowerCase().includes(term) ||
+              (o.descripcion || "").toLowerCase().includes(term)
+          )
+        );
+      }
     });
   };
 

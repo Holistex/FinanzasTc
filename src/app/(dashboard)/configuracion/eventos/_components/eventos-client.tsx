@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState, useTransition } from "react";
+import React, { useEffect, useMemo, useState, useTransition } from "react";
 import {
   AlertOctagon,
   AlertTriangle,
@@ -42,6 +42,7 @@ import {
 import { SegmentedTabs } from "@/components/ui/SegmentedTabs";
 import { renderMensajeConNegritas } from "@/components/layout/global-event-banner";
 import { cn } from "@/lib/utils";
+import { fetchAllAuthenticated } from "@/lib/fetchAllAuthenticated";
 
 const TIPO_CONFIG: Record<
   TipoEventoPlataforma,
@@ -205,7 +206,7 @@ function getReporteMetadata(row: ConfigReporteCorreoRow): {
 
 export function EventosClient({
   initialEventos,
-  perfiles,
+  perfiles: initialPerfiles,
   initialReportesCorreo = [],
 }: {
   initialEventos: EventoPlataforma[];
@@ -214,8 +215,59 @@ export function EventosClient({
 }) {
   const [activeTab, setActiveTab] = useState<"EVENTOS" | "CORREOS">("EVENTOS");
   const [eventos, setEventos] = useState<EventoPlataforma[]>(initialEventos);
+  const [perfiles, setPerfiles] = useState<PerfilUsuario[]>(initialPerfiles);
   const [reportesCorreo, setReportesCorreo] =
     useState<ConfigReporteCorreoRow[]>(initialReportesCorreo);
+
+  useEffect(() => {
+    if (initialEventos.length > 0 && initialPerfiles.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const [evRows, perfRows] = await Promise.all([
+          initialEventos.length === 0
+            ? fetchAllAuthenticated<EventoPlataforma>("eventos_plataforma", {
+                select: "*",
+              })
+            : Promise.resolve([]),
+          initialPerfiles.length === 0
+            ? fetchAllAuthenticated<Record<string, unknown>>("perfiles_acceso", {
+                select: "*",
+              })
+            : Promise.resolve([]),
+        ]);
+        if (!active) return;
+        if (evRows.length > 0) {
+          setEventos(
+            [...evRows].sort((a, b) =>
+              String(b.fecha_desde || "").localeCompare(String(a.fecha_desde || ""))
+            )
+          );
+        }
+        if (perfRows.length > 0) {
+          setPerfiles(
+            perfRows.map((row) => ({
+              id: String(row.id),
+              nombre_perfil: String(
+                row.nombre_perfil || row.tipo_perfil || row.nombre || ""
+              ),
+              descripcion:
+                row.descripcion !== null && row.descripcion !== undefined
+                  ? String(row.descripcion)
+                  : null,
+              permisos: (row.permisos as Record<string, any>) || {},
+              created_at: String(row.created_at || new Date().toISOString()),
+            }))
+          );
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialEventos.length, initialPerfiles.length]);
   const [isPending, startTransition] = useTransition();
 
   // Correos Automáticos state

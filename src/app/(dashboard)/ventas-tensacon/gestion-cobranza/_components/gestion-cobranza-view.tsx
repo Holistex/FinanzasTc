@@ -75,10 +75,14 @@ export function GestionCobranzaView({
   const router = useRouter();
   const queryClient = useQueryClient();
 
-  // Caché dinámico de TanStack Query para render instantáneo (<1ms) y revalidación en segundo plano
+  // Caché dinámico de TanStack Query para render instantáneo (<1ms) y revalidación con fallback JWT
   const { data: cachedData } = useQuery({
     queryKey: QUERY_KEYS.gestionCobranza,
-    queryFn: () => getCarteraCobranzaAction(),
+    queryFn: async () => {
+      const res = await getCarteraCobranzaAction();
+      if (res.facturas.length > 0 || res.resumenSemanas.length > 0) return res;
+      return (await fetchCarteraCobranzaBrowser()) ?? res;
+    },
     initialData,
     staleTime: 0,
   });

@@ -74,10 +74,14 @@ export function ComparendosModuleView({
   const router = useRouter();
   const queryClient = useQueryClient();
 
-  // Caché dinámico TanStack Query con renders instantáneos (<1ms) y revalidación en segundo plano
+  // Caché dinámico TanStack Query con renders instantáneos (<1ms) y revalidación con fallback JWT
   const { data: queryData } = useQuery({
     queryKey: QUERY_KEYS.litigiosComparendos,
-    queryFn: () => getLitigiosComparendosAction(),
+    queryFn: async () => {
+      const res = await getLitigiosComparendosAction();
+      if (res.items.length > 0) return res;
+      return (await fetchLitigiosComparendosBrowser()) ?? res;
+    },
     initialData: { items: initialItems, kpis: initialKpis },
     staleTime: 5 * 60 * 1000,
   });

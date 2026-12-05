@@ -33,6 +33,7 @@ import {
   getPerfilesAction,
 } from "@/actions/configuracion.actions";
 import { cn } from "@/lib/utils";
+import { fetchAllAuthenticated } from "@/lib/fetchAllAuthenticated";
 
 // Formatea fecha a DD-MM-YYYY
 function formatearFecha(fechaStr: string | null | undefined): string {
@@ -63,6 +64,54 @@ export function PerfilesView({
   const [cargando, setCargando] = useState(false);
   const [filtro, setFiltro] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
+
+  const loadPerfilesBrowserFallback = async (): Promise<PerfilUsuario[]> => {
+    const [perfilesRows] = await Promise.all([
+      fetchAllAuthenticated<Record<string, unknown>>("perfiles_acceso", {
+        select: "*",
+      }),
+      fetchAllAuthenticated<Record<string, unknown>>("usuarios_sistema", {
+        select: "id, perfil_id",
+      }),
+    ]);
+    return perfilesRows
+      .map((row) => ({
+        id: String(row.id),
+        nombre_perfil: String(
+          row.nombre_perfil || row.tipo_perfil || row.nombre || ""
+        ),
+        descripcion:
+          row.descripcion !== null && row.descripcion !== undefined
+            ? String(row.descripcion)
+            : null,
+        permisos: buildNormalizedPermisosMatrix(
+          (row.permisos as Record<string, string>) || {}
+        ),
+        created_at: String(row.created_at || new Date().toISOString()),
+        updated_at: row.updated_at ? String(row.updated_at) : undefined,
+      }))
+      .sort((a, b) =>
+        String(a.created_at || "").localeCompare(String(b.created_at || ""))
+      );
+  };
+
+  useEffect(() => {
+    if (initialPerfiles.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const rows = await loadPerfilesBrowserFallback();
+        if (rows.length > 0 && active) {
+          setPerfiles(rows);
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialPerfiles.length]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -95,7 +144,12 @@ export function PerfilesView({
     startTransition(async () => {
       try {
         const data = await getPerfilesAction();
-        setPerfiles(data);
+        if (data.length > 0) {
+          setPerfiles(data);
+        } else {
+          const browserRows = await loadPerfilesBrowserFallback();
+          setPerfiles(browserRows);
+        }
         setToast({ tipo: "ok", texto: "Listado de perfiles actualizado." });
       } catch {
         setToast({ tipo: "error", texto: "Error al actualizar perfiles." });
