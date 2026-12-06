@@ -13,17 +13,35 @@ import {
 } from "@/types/database.types";
 import { assertIsAdmin } from "@/lib/auth/session";
 
+function parseRawPermisos(raw: unknown): Record<string, string> {
+  if (!raw) return {};
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object"
+        ? (parsed as Record<string, string>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  if (typeof raw === "object") {
+    return raw as Record<string, string>;
+  }
+  return {};
+}
+
 function mapPerfilRow(row: Record<string, unknown>): PerfilUsuario {
   return {
     id: String(row.id),
-    nombre_perfil: String(row.nombre_perfil || row.nombre || ""),
+    nombre_perfil: String(
+      row.nombre_perfil || row.tipo_perfil || row.nombre || ""
+    ),
     descripcion:
       row.descripcion !== null && row.descripcion !== undefined
         ? String(row.descripcion)
         : null,
-    permisos: buildNormalizedPermisosMatrix(
-      (row.permisos as Record<string, string>) || {}
-    ),
+    permisos: buildNormalizedPermisosMatrix(parseRawPermisos(row.permisos)),
     created_at: String(row.created_at || new Date().toISOString()),
     updated_at: row.updated_at ? String(row.updated_at) : undefined,
   };
@@ -42,19 +60,7 @@ export async function getPerfilesAction(): Promise<PerfilUsuario[]> {
         .order("created_at", { ascending: true });
 
       if (!error && data && data.length > 0) {
-        return (data as Array<Record<string, unknown>>).map((row) => ({
-          id: String(row.id),
-          nombre_perfil: String(row.nombre_perfil || row.tipo_perfil || row.nombre || ""),
-          descripcion:
-            row.descripcion !== null && row.descripcion !== undefined
-              ? String(row.descripcion)
-              : null,
-          permisos: buildNormalizedPermisosMatrix(
-            (row.permisos as Record<string, string>) || {}
-          ),
-          created_at: String(row.created_at || new Date().toISOString()),
-          updated_at: row.updated_at ? String(row.updated_at) : undefined,
-        }));
+        return (data as Array<Record<string, unknown>>).map(mapPerfilRow);
       }
     } catch {
       // Si la tabla no existe en Supabase, recurrir al store local
@@ -64,7 +70,9 @@ export async function getPerfilesAction(): Promise<PerfilUsuario[]> {
   const db = readLocalDb();
   return (db.perfiles || []).map((p) => ({
     ...p,
-    permisos: buildNormalizedPermisosMatrix(p.permisos as Record<string, string>),
+    permisos: buildNormalizedPermisosMatrix(
+      parseRawPermisos(p.permisos)
+    ),
   }));
 }
 

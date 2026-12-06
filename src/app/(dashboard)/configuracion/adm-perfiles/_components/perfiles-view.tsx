@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useMemo, useState, useTransition, useEffect } from "react";
+import React, { useMemo, useState, useTransition, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import {
   TablePagination,
   GLOBAL_PAGE_SIZE,
@@ -51,6 +52,24 @@ function formatearFecha(fechaStr: string | null | undefined): string {
   return `${dia}-${mes}-${anio}`;
 }
 
+function parseRawPermisos(raw: unknown): Record<string, string> {
+  if (!raw) return {};
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object"
+        ? (parsed as Record<string, string>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  if (typeof raw === "object") {
+    return raw as Record<string, string>;
+  }
+  return {};
+}
+
 interface PerfilesViewProps {
   initialPerfiles: PerfilUsuario[];
   canManage?: boolean;
@@ -60,20 +79,21 @@ export function PerfilesView({
   initialPerfiles,
   canManage = false,
 }: PerfilesViewProps) {
+  const router = useRouter();
   const [perfiles, setPerfiles] = useState<PerfilUsuario[]>(initialPerfiles);
   const [cargando, setCargando] = useState(false);
   const [filtro, setFiltro] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
 
-  const loadPerfilesBrowserFallback = async (): Promise<PerfilUsuario[]> => {
-    const [perfilesRows] = await Promise.all([
-      fetchAllAuthenticated<Record<string, unknown>>("perfiles_acceso", {
+  const loadPerfilesBrowserFallback = useCallback(async (): Promise<PerfilUsuario[]> => {
+    const perfilesRows = await fetchAllAuthenticated<Record<string, unknown>>(
+      "perfiles_acceso",
+      {
         select: "*",
-      }),
-      fetchAllAuthenticated<Record<string, unknown>>("usuarios_sistema", {
-        select: "id, perfil_id",
-      }),
-    ]);
+        orderBy: "created_at",
+        ascending: true,
+      }
+    );
     return perfilesRows
       .map((row) => ({
         id: String(row.id),
@@ -84,34 +104,50 @@ export function PerfilesView({
           row.descripcion !== null && row.descripcion !== undefined
             ? String(row.descripcion)
             : null,
-        permisos: buildNormalizedPermisosMatrix(
-          (row.permisos as Record<string, string>) || {}
-        ),
+        permisos: buildNormalizedPermisosMatrix(parseRawPermisos(row.permisos)),
         created_at: String(row.created_at || new Date().toISOString()),
         updated_at: row.updated_at ? String(row.updated_at) : undefined,
       }))
       .sort((a, b) =>
         String(a.created_at || "").localeCompare(String(b.created_at || ""))
       );
-  };
+  }, []);
+
+  const cargarPerfiles = useCallback(
+    async (options?: { showToast?: boolean }): Promise<PerfilUsuario[]> => {
+      setCargando(true);
+      try {
+        const browserRows = await loadPerfilesBrowserFallback();
+        if (browserRows.length > 0) {
+          setPerfiles(browserRows);
+          if (options?.showToast) {
+            setToast({ tipo: "ok", texto: "Listado de perfiles actualizado." });
+          }
+          return browserRows;
+        }
+
+        const serverRows = await getPerfilesAction();
+        setPerfiles(serverRows);
+        if (options?.showToast) {
+          setToast({ tipo: "ok", texto: "Listado de perfiles actualizado." });
+        }
+        return serverRows;
+      } catch {
+        if (options?.showToast) {
+          setToast({ tipo: "error", texto: "Error al actualizar perfiles." });
+        }
+        return [];
+      } finally {
+        setCargando(false);
+      }
+    },
+    [loadPerfilesBrowserFallback]
+  );
 
   useEffect(() => {
     if (initialPerfiles.length > 0) return;
-    let active = true;
-    (async () => {
-      try {
-        const rows = await loadPerfilesBrowserFallback();
-        if (rows.length > 0 && active) {
-          setPerfiles(rows);
-        }
-      } catch {
-        // Silencioso
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [initialPerfiles.length]);
+    void cargarPerfiles({ showToast: false });
+  }, [initialPerfiles.length, cargarPerfiles]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -140,22 +176,8 @@ export function PerfilesView({
 
   // Recarga de datos
   const handleRecargar = () => {
-    setCargando(true);
     startTransition(async () => {
-      try {
-        const data = await getPerfilesAction();
-        if (data.length > 0) {
-          setPerfiles(data);
-        } else {
-          const browserRows = await loadPerfilesBrowserFallback();
-          setPerfiles(browserRows);
-        }
-        setToast({ tipo: "ok", texto: "Listado de perfiles actualizado." });
-      } catch {
-        setToast({ tipo: "error", texto: "Error al actualizar perfiles." });
-      } finally {
-        setCargando(false);
-      }
+      await cargarPerfiles({ showToast: true });
     });
   };
 
@@ -187,12 +209,15 @@ export function PerfilesView({
     setModalAbierto(true);
   };
 
-  // Abrir modal de edición
+  // Abrir modal de edición hidratando permisos reales guardados
   const abrirEditar = (p: PerfilUsuario) => {
-    setEditandoPerfil(p);
-    setNombre(p.nombre_perfil);
-    setDescripcion(p.descripcion || "");
-    setPermisos(buildNormalizedPermisosMatrix(p.permisos as Record<string, string>));
+    const perfilActualizado = perfiles.find((item) => item.id === p.id) || p;
+    setEditandoPerfil(perfilActualizado);
+    setNombre(perfilActualizado.nombre_perfil);
+    setDescripcion(perfilActualizado.descripcion || "");
+    setPermisos(
+      buildNormalizedPermisosMatrix(parseRawPermisos(perfilActualizado.permisos))
+    );
     setFormError(null);
     setModalAbierto(true);
   };
@@ -225,6 +250,8 @@ export function PerfilesView({
       return;
     }
 
+    const esEdicion = Boolean(editandoPerfil);
+
     startTransition(async () => {
       try {
         const saved = await savePerfilAction({
@@ -235,17 +262,23 @@ export function PerfilesView({
         });
 
         setPerfiles((prev) => {
-          if (editandoPerfil) {
+          if (esEdicion) {
             return prev.map((item) => (item.id === saved.id ? saved : item));
           }
           return [...prev, saved];
         });
 
+        setModalAbierto(false);
+        setEditandoPerfil(null);
         setToast({
           tipo: "ok",
-          texto: `Perfil "${nombreLimpio}" y matriz de permisos guardados correctamente.`,
+          texto: esEdicion
+            ? `Perfil "${nombreLimpio}" y matriz de permisos actualizados correctamente.`
+            : `Perfil "${nombreLimpio}" y matriz de permisos guardados correctamente.`,
         });
-        setModalAbierto(false);
+
+        await cargarPerfiles({ showToast: false });
+        router.refresh();
       } catch (err) {
         setFormError(err instanceof Error ? err.message : "Error al guardar perfil.");
       }
@@ -267,13 +300,17 @@ export function PerfilesView({
     setEliminando(true);
     startTransition(async () => {
       try {
-        await deletePerfilAction(perfilAEliminar.id);
-        setPerfiles((prev) => prev.filter((p) => p.id !== perfilAEliminar.id));
+        const eliminadoId = perfilAEliminar.id;
+        const eliminadoNombre = perfilAEliminar.nombre_perfil;
+        await deletePerfilAction(eliminadoId);
+        setPerfiles((prev) => prev.filter((p) => p.id !== eliminadoId));
+        setPerfilAEliminar(null);
         setToast({
           tipo: "ok",
-          texto: `Perfil "${perfilAEliminar.nombre_perfil}" eliminado.`,
+          texto: `Perfil "${eliminadoNombre}" eliminado.`,
         });
-        setPerfilAEliminar(null);
+        await cargarPerfiles({ showToast: false });
+        router.refresh();
       } catch (err) {
         setToast({
           tipo: "error",
@@ -398,9 +435,9 @@ export function PerfilesView({
                 const nombre = p.nombre_perfil || "PERFIL";
                 const esAdmin = nombre === "ADMINISTRADOR";
 
-                // Contar módulos permitidos
+                // Contar módulos permitidos desde la lista de permisos actualizada
                 const normalizedMap = buildNormalizedPermisosMatrix(
-                  p.permisos as Record<string, string>
+                  parseRawPermisos(p.permisos)
                 );
                 const modulosConPermiso = MODULOS_SISTEMA_FINANZAS.map((m) => ({
                   modulo: m,
