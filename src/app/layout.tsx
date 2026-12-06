@@ -6,6 +6,12 @@ export const metadata: Metadata = {
   title: "Finanzas Core Enterprise | Gestión SII & Factoring",
   description:
     "Sistema Financiero Corporativo de Facturación SII Chile, Neteo de Notas de Crédito y Cesión de Factoring.",
+  icons: {
+    icon: [
+      { url: "/favicon.svg?v=2", type: "image/svg+xml" },
+    ],
+    shortcut: "/favicon.svg?v=2",
+  },
 };
 
 export default function RootLayout({
