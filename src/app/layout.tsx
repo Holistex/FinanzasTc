@@ -3,14 +3,15 @@ import "./globals.css";
 import { QueryProvider } from "@/components/providers/query-provider";
 
 export const metadata: Metadata = {
-  title: "Finanzas Core Enterprise | Gestión SII & Factoring",
-  description:
-    "Sistema Financiero Corporativo de Facturación SII Chile, Neteo de Notas de Crédito y Cesión de Factoring.",
+  title: {
+    template: "%s | FinanzasTc · holisteX",
+    default: "FinanzasTc · holisteX",
+  },
+  description: "Control Financiero y Gestión ERP - Tensacon",
   icons: {
-    icon: [
-      { url: "/favicon.svg?v=2", type: "image/svg+xml" },
-    ],
-    shortcut: "/favicon.svg?v=2",
+    icon: "/logo-holistex.png?v=3",
+    shortcut: "/logo-holistex.png?v=3",
+    apple: "/logo-holistex.png?v=3",
   },
 };
 
