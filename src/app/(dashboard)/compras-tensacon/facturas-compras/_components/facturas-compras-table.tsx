@@ -40,6 +40,9 @@ import {
   Send,
   Plus,
   Loader2,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
 } from "lucide-react";
 import {
   obtenerConfigReporteComprasAction,
@@ -104,6 +107,50 @@ export type TabCompras =
   | "CONFIRMING"
   | "FAC_NC";
 export type SubTabFacNc = "TODOS" | "SOLO_NC" | "SOLO_FAC" | "HISTORIAL_NETEOS";
+
+type SortVencimientoOrder = "none" | "asc" | "desc";
+
+function getFechaVencimientoOficial(
+  factura: FacturaCompra,
+  activeTab?: string
+): string | null | undefined {
+  const esCheque =
+    factura.estado === "CHEQUE" ||
+    factura.modalidad_pago === "CHEQUE" ||
+    activeTab === "CHEQUES";
+  const chequeActivo =
+    (factura.cheques || []).find(
+      (c) => c.estado !== "COBRADO" && c.estado !== "ANULADO"
+    ) || factura.cheques?.[0];
+  return (
+    (esCheque &&
+      (chequeActivo?.fecha_vencimiento || factura.fecha_vencimiento_cheque)) ||
+    factura.fecha_vencimiento
+  );
+}
+
+function getDueTimestamp(fechaStr?: string | null): number | null {
+  if (!fechaStr) return null;
+  const clean = fechaStr.split("T")[0];
+  const ts = Date.parse(`${clean}T00:00:00Z`);
+  return Number.isNaN(ts) ? null : ts;
+}
+
+function sortFacturasByVencimiento(
+  items: FacturaCompra[],
+  order: SortVencimientoOrder,
+  activeTab?: string
+): FacturaCompra[] {
+  if (order === "none") return items;
+  return [...items].sort((a, b) => {
+    const tsA = getDueTimestamp(getFechaVencimientoOficial(a, activeTab));
+    const tsB = getDueTimestamp(getFechaVencimientoOficial(b, activeTab));
+    if (tsA === null && tsB === null) return 0;
+    if (tsA === null) return 1;
+    if (tsB === null) return -1;
+    return order === "asc" ? tsA - tsB : tsB - tsA;
+  });
+}
 
 interface FacturasComprasTableProps {
   initialData: FacturaCompra[];
@@ -390,6 +437,14 @@ export function FacturasComprasTable({
   const [search, setSearch] = useState("");
   const [tipoDocFilter, setTipoDocFilter] = useState<"TODOS" | "33" | "61">("TODOS");
   const [periodoLibroFilter, setPeriodoLibroFilter] = useState<string>("TODOS");
+  const [sortVencimiento, setSortVencimiento] = useState<SortVencimientoOrder>("none");
+
+  const toggleSortVencimiento = () => {
+    setSortVencimiento((prev) =>
+      prev === "none" ? "asc" : prev === "asc" ? "desc" : "none"
+    );
+    setCurrentPage(1);
+  };
   const [currentPage, setCurrentPage] = useState(1);
 
   useEffect(() => {
@@ -673,7 +728,7 @@ export function FacturasComprasTable({
   // Filtrado de la pestaña de facturas activa
   const filteredCurrentTab = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return currentTabFacturas.filter((f) => {
+    const filtered = currentTabFacturas.filter((f) => {
       if (q) {
         const matchFolio = f.folio.toString().includes(q);
         const matchRut = f.rut_proveedor.toLowerCase().includes(q);
@@ -692,12 +747,13 @@ export function FacturasComprasTable({
       }
       return true;
     });
-  }, [currentTabFacturas, search, tipoDocFilter, periodoLibroFilter]);
+    return sortFacturasByVencimiento(filtered, sortVencimiento, activeTab);
+  }, [currentTabFacturas, search, tipoDocFilter, periodoLibroFilter, sortVencimiento, activeTab]);
 
   // Filtrado de FAC / NC según subpestaña y búsqueda
   const filteredFacNc = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return facturasFacNc.filter((f) => {
+    const filtered = facturasFacNc.filter((f) => {
       if (q) {
         const matchFolio = f.folio.toString().includes(q);
         const matchRut = f.rut_proveedor.toLowerCase().includes(q);
@@ -714,7 +770,8 @@ export function FacturasComprasTable({
       }
       return true;
     });
-  }, [facturasFacNc, search, subTabFacNc, periodoLibroFilter]);
+    return sortFacturasByVencimiento(filtered, sortVencimiento, "FAC_NC");
+  }, [facturasFacNc, search, subTabFacNc, periodoLibroFilter, sortVencimiento]);
 
   // Filtrado de Historial de Neteos
   const filteredNeteos = useMemo(() => {
@@ -1158,7 +1215,32 @@ export function FacturasComprasTable({
                   <th className="py-3 px-4">FOLIO</th>
                   <th className="py-3 px-3 text-center">COND.</th>
                   <th className="py-3 px-4">PROVEEDOR / RAZÓN SOCIAL</th>
-                  <th className="py-3 px-4">EMISIÓN / VENCIMIENTO</th>
+                  <th className="py-3 px-4">
+                    <button
+                      type="button"
+                      onClick={toggleSortVencimiento}
+                      title={
+                        sortVencimiento === "none"
+                          ? "Ordenar por fecha de vencimiento (más atrasado primero)"
+                          : sortVencimiento === "asc"
+                          ? "Ordenado: más atrasado primero (clic para invertir)"
+                          : "Ordenado: más lejano primero (clic para restablecer)"
+                      }
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 -ml-1.5 uppercase tracking-wider transition-colors hover:bg-slate-200/70 hover:text-slate-900",
+                        sortVencimiento !== "none" && "bg-orange-50 text-[#E05A10]"
+                      )}
+                    >
+                      <span>EMISIÓN / VENCIMIENTO</span>
+                      {sortVencimiento === "asc" ? (
+                        <ArrowUp className="h-3.5 w-3.5 shrink-0" />
+                      ) : sortVencimiento === "desc" ? (
+                        <ArrowDown className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      )}
+                    </button>
+                  </th>
                   <th className="py-3 px-3">MODALIDAD</th>
                   <th className="py-3 px-4 text-right">SALDO PENDIENTE</th>
                   <th className="py-3 px-4 text-center">ACCIONES</th>
@@ -1605,7 +1687,32 @@ export function FacturasComprasTable({
                       <th className="py-3 px-4">TIPO DTE</th>
                       <th className="py-3 px-4">FOLIO</th>
                       <th className="py-3 px-4">PROVEEDOR / RAZÓN SOCIAL</th>
-                      <th className="py-3 px-4">EMISIÓN / VENCIMIENTO</th>
+                      <th className="py-3 px-4">
+                        <button
+                          type="button"
+                          onClick={toggleSortVencimiento}
+                          title={
+                            sortVencimiento === "none"
+                              ? "Ordenar por fecha de vencimiento (más atrasado primero)"
+                              : sortVencimiento === "asc"
+                              ? "Ordenado: más atrasado primero (clic para invertir)"
+                              : "Ordenado: más lejano primero (clic para restablecer)"
+                          }
+                          className={cn(
+                            "inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 -ml-1.5 uppercase tracking-wider transition-colors hover:bg-slate-200/70 hover:text-slate-900",
+                            sortVencimiento !== "none" && "bg-orange-50 text-[#E05A10]"
+                          )}
+                        >
+                          <span>EMISIÓN / VENCIMIENTO</span>
+                          {sortVencimiento === "asc" ? (
+                            <ArrowUp className="h-3.5 w-3.5 shrink-0" />
+                          ) : sortVencimiento === "desc" ? (
+                            <ArrowDown className="h-3.5 w-3.5 shrink-0" />
+                          ) : (
+                            <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                          )}
+                        </button>
+                      </th>
                       <th className="py-3 px-4">ESTADO / DETALLE NETEO</th>
                       <th className="py-3 px-4 text-right">MONTO DTE</th>
                       <th className="py-3 px-4 text-right">SALDO DISPONIBLE / DEUDOR</th>
