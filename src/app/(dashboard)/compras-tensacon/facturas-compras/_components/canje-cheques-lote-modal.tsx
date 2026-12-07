@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState, useTransition } from "react";
+import React, { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import {
   AlertCircle,
   Banknote,
@@ -13,17 +13,22 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { FacturaCompra } from "@/types/database.types";
+import { FacturaCompra, MantenedorBanco } from "@/types/database.types";
 import { emitirCanjeChequesLoteAction } from "@/actions/facturas-compras.actions";
-import { formatCLP, formatDateCL, formatRutDisplay, getTodayDateCL, normalizeRut } from "@/lib/utils";
+import { fetchAllAuthenticated } from "@/lib/fetchAllAuthenticated";
+import { formatCLP, formatDateCL, formatRutDisplay, normalizeRut } from "@/lib/utils";
 
 interface ChequeLoteRow {
-  id: string;
+  tempId: string;
   numeroCheque: string;
   bancoEmisor: string;
-  fechaVencimiento: string;
+  fechaVencimiento: string; // YYYY-MM-DD
   montoCheque: number;
+  montoInput: string;
+  montoManual?: boolean;
 }
+
+type FrecuenciaCuotas = "SEMANAL" | "QUINCENAL" | "MENSUAL";
 
 interface CanjeChequesLoteModalProps {
   isOpen: boolean;
@@ -36,41 +41,96 @@ interface CanjeChequesLoteModalProps {
 }
 
 const BANCOS_SUGERIDOS = [
-  "GBV CAPITALES",
-  "BANCO SANTANDER",
   "BANCO DE CHILE",
-  "BANCO ITAU",
+  "BANCO SANTANDER",
   "BANCO BCI",
+  "BANCO ITAU",
   "SCOTIABANK",
   "BANCO ESTADO",
   "BANCO SECURITY",
   "BANCO BICE",
   "BANCO CONSORCIO",
+  "GBV CAPITALES",
 ];
 
-function formatMilesInput(val: number): string {
-  if (!val || val <= 0) return "0";
-  return Math.round(val).toLocaleString("es-CL");
+function getTodayChileISO(): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Santiago",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  } catch {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+}
+
+function formatMilesOrEmpty(val: number): string {
+  const rounded = Math.round(Number(val || 0));
+  if (rounded <= 0) return "";
+  return rounded.toLocaleString("es-CL");
 }
 
 function parseMilesInput(raw: string): number {
-  const digits = raw.replace(/\D/g, "");
+  const digits = String(raw || "").replace(/\D/g, "");
   return digits ? Number(digits) : 0;
 }
 
+function isValidISODate(val: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(val);
+}
+
 function addDaysISO(dateIso: string, days: number): string {
-  if (!dateIso) return getTodayDateCL();
-  const [y, m, d] = dateIso.split("-").map(Number);
+  const base = isValidISODate(dateIso) ? dateIso : getTodayChileISO();
+  const [y, m, d] = base.split("-").map(Number);
   const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
   dt.setUTCDate(dt.getUTCDate() + days);
   return dt.toISOString().slice(0, 10);
 }
 
 function addMonthsISO(dateIso: string, months: number): string {
-  if (!dateIso) return getTodayDateCL();
-  const [y, m, d] = dateIso.split("-").map(Number);
+  const base = isValidISODate(dateIso) ? dateIso : getTodayChileISO();
+  const [y, m, d] = base.split("-").map(Number);
   const dt = new Date(Date.UTC(y, (m || 1) - 1 + months, d || 1));
   return dt.toISOString().slice(0, 10);
+}
+
+function calcFechaCuota(
+  fechaInicio: string,
+  index: number,
+  frecuencia: FrecuenciaCuotas
+): string {
+  if (frecuencia === "SEMANAL") return addDaysISO(fechaInicio, index * 7);
+  if (frecuencia === "QUINCENAL") return addDaysISO(fechaInicio, index * 15);
+  return addMonthsISO(fechaInicio, index);
+}
+
+function buildFolioCorrelativo(folioInicial: string, index: number): string {
+  const trimmed = folioInicial.trim();
+  if (!trimmed) return "";
+  if (/^\d+$/.test(trimmed)) {
+    return String(Number(trimmed) + index);
+  }
+  const match = trimmed.match(/^(.*?)(\d+)$/);
+  if (match) {
+    const prefix = match[1];
+    const num = Number(match[2]) + index;
+    return `${prefix}${String(num).padStart(match[2].length, "0")}`;
+  }
+  return index === 0 ? trimmed : `${trimmed}-${index + 1}`;
+}
+
+function splitEqualMontos(total: number, count: number): number[] {
+  const n = Math.max(1, count);
+  const cleanTotal = Math.max(0, Math.round(total));
+  const base = Math.floor(cleanTotal / n);
+  const resto = cleanTotal - base * n;
+  return Array.from({ length: n }, (_, i) => (i === n - 1 ? base + resto : base));
 }
 
 export function CanjeChequesLoteModal({
@@ -80,51 +140,108 @@ export function CanjeChequesLoteModal({
   facturasIniciales,
   allPendingFacturas,
   getSaldoPendiente,
-  bancosDisponibles = [],
+  bancosDisponibles,
 }: CanjeChequesLoteModalProps) {
   const [isPending, startTransition] = useTransition();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [interesInput, setInteresInput] = useState<string>("");
   const [interesTotal, setInteresTotal] = useState<number>(0);
 
+  // Catálogo de bancos (mantenedor_bancos + sugeridos)
+  const [bancosCatalogo, setBancosCatalogo] = useState<string[]>(BANCOS_SUGERIDOS);
+
   // Asistente rápido
-  const [cantCheques, setCantCheques] = useState<number>(4);
+  const [cantCheques, setCantCheques] = useState<number>(1);
   const [folioInicial, setFolioInicial] = useState<string>("");
-  const [bancoAsistente, setBancoAsistente] = useState<string>("GBV CAPITALES");
-  const [fechaPrimerCheque, setFechaPrimerCheque] = useState<string>(getTodayDateCL());
-  const [frecuencia, setFrecuencia] = useState<"SEMANAL" | "MENSUAL">("SEMANAL");
+  const [bancoAsistente, setBancoAsistente] = useState<string>("");
+  const [bancoAsistenteManual, setBancoAsistenteManual] = useState<boolean>(false);
+  const [fechaPrimerCheque, setFechaPrimerCheque] = useState<string>(() =>
+    getTodayChileISO()
+  );
+  const [frecuencia, setFrecuencia] = useState<FrecuenciaCuotas>("SEMANAL");
 
   // Grilla editable
   const [cheques, setCheques] = useState<ChequeLoteRow[]>([]);
   const [addFacturaId, setAddFacturaId] = useState<string>("");
 
-  const bancosList = useMemo(() => {
-    const set = new Set<string>([...BANCOS_SUGERIDOS, ...bancosDisponibles]);
-    return Array.from(set).filter(Boolean);
-  }, [bancosDisponibles]);
+  const wasOpenRef = useRef<boolean>(false);
+  const prevBancoAsistenteRef = useRef<string>("");
+  const rowCounterRef = useRef<number>(0);
 
-  // Inicializar al abrir
+  const nextTempId = () => {
+    rowCounterRef.current += 1;
+    return `chk-row-${Date.now()}-${rowCounterRef.current}`;
+  };
+
+  // Cargar bancos activos desde mantenedor_bancos al abrir
   useEffect(() => {
     if (!isOpen) return;
+    let active = true;
+    (async () => {
+      try {
+        const rows = await fetchAllAuthenticated<MantenedorBanco>("mantenedor_bancos", {
+          select: "*",
+        });
+        if (!active) return;
+        const activeNames = rows
+          .filter((b) => b.activo !== false && b.nombre)
+          .map((b) => String(b.nombre).trim().toUpperCase());
+        const merged = Array.from(
+          new Set([...activeNames, ...(bancosDisponibles || []), ...BANCOS_SUGERIDOS])
+        ).filter(Boolean);
+        setBancosCatalogo(merged);
+      } catch {
+        const merged = Array.from(
+          new Set([...(bancosDisponibles || []), ...BANCOS_SUGERIDOS])
+        ).filter(Boolean);
+        if (active) setBancosCatalogo(merged);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [isOpen, bancosDisponibles]);
+
+  // Inicializar estado únicamente cuando el modal pasa de cerrado a abierto
+  useEffect(() => {
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
+    const todayIso = getTodayChileISO();
+    const initIds = facturasIniciales.map((f) => f.id);
+    const capInit = facturasIniciales.reduce((s, f) => s + getSaldoPendiente(f), 0);
+
     setErrorMsg(null);
+    setSelectedIds(initIds);
+    setInteresInput("");
     setInteresTotal(0);
-    setSelectedIds(facturasIniciales.map((f) => f.id));
-    const today = getTodayDateCL();
-    setFechaPrimerCheque(today);
+    setCantCheques(1);
+    setFolioInicial("");
+    setBancoAsistente("");
+    setBancoAsistenteManual(false);
+    prevBancoAsistenteRef.current = "";
+    setFechaPrimerCheque(todayIso);
+    setFrecuencia("SEMANAL");
     setAddFacturaId("");
 
-    const capInit = facturasIniciales.reduce((s, f) => s + getSaldoPendiente(f), 0);
     setCheques([
       {
-        id: `row-${Date.now()}-0`,
+        tempId: nextTempId(),
         numeroCheque: "",
-        bancoEmisor: bancosList[0] || "GBV CAPITALES",
-        fechaVencimiento: today,
+        bancoEmisor: "",
+        fechaVencimiento: todayIso,
         montoCheque: capInit,
+        montoInput: formatMilesOrEmpty(capInit),
+        montoManual: false,
       },
     ]);
-  }, [isOpen, facturasIniciales, getSaldoPendiente, bancosList]);
+  }, [isOpen, facturasIniciales, getSaldoPendiente]);
 
   // Facturas seleccionadas ordenadas FIFO (vencimiento ascendente)
   const facturasSeleccionadas = useMemo(() => {
@@ -193,92 +310,244 @@ export function CanjeChequesLoteModal({
     });
   }, [facturasSeleccionadas, totalChequesGirados, interesTotal, getSaldoPendiente]);
 
-  const handleGenerarIguales = () => {
-    setErrorMsg(null);
-    const n = Math.max(1, Math.min(36, Math.round(Number(cantCheques) || 1)));
-    const total = totalOperacion;
-    if (total <= 0) {
-      setErrorMsg("El Total Operación a Documentar debe ser mayor a $0.");
-      return;
-    }
+  // Regenerar toda la grilla según asistente
+  const regenerarGrillaCompleta = (opts?: {
+    count?: number;
+    total?: number;
+    folio?: string;
+    banco?: string;
+    fecha?: string;
+    freq?: FrecuenciaCuotas;
+  }) => {
+    const n = Math.max(1, Math.min(24, Math.round(opts?.count ?? cantCheques)));
+    const total = Math.max(0, Math.round(opts?.total ?? totalOperacion));
+    const folio = opts?.folio ?? folioInicial;
+    const banco = opts?.banco ?? bancoAsistente;
+    const fecha = opts?.fecha ?? fechaPrimerCheque;
+    const freq = opts?.freq ?? frecuencia;
 
-    const baseMonto = Math.floor(total / n);
-    const resto = total - baseMonto * n;
-    const folioNum = Number(folioInicial.replace(/\D/g, ""));
-    const hasNumericFolio = folioInicial.trim() !== "" && !Number.isNaN(folioNum);
-
-    const rows: ChequeLoteRow[] = [];
-    for (let i = 0; i < n; i++) {
-      const monto = i === n - 1 ? baseMonto + resto : baseMonto;
-      const fecha =
-        frecuencia === "SEMANAL"
-          ? addDaysISO(fechaPrimerCheque, i * 7)
-          : addMonthsISO(fechaPrimerCheque, i);
-      const folioStr = hasNumericFolio
-        ? String(folioNum + i)
-        : folioInicial.trim()
-        ? `${folioInicial.trim()}-${i + 1}`
-        : "";
-      rows.push({
-        id: `row-${Date.now()}-${i}`,
-        numeroCheque: folioStr,
-        bancoEmisor: bancoAsistente.trim() || "GBV CAPITALES",
-        fechaVencimiento: fecha,
-        montoCheque: monto,
-      });
-    }
+    const montos = splitEqualMontos(total, n);
+    const rows: ChequeLoteRow[] = montos.map((monto, idx) => ({
+      tempId: nextTempId(),
+      numeroCheque: buildFolioCorrelativo(folio, idx),
+      bancoEmisor: banco.trim(),
+      fechaVencimiento: calcFechaCuota(fecha, idx, freq),
+      montoCheque: monto,
+      montoInput: formatMilesOrEmpty(monto),
+      montoManual: false,
+    }));
     setCheques(rows);
+  };
+
+  // Handlers sincronizados entre Secciones 2, 3 y 4
+  const handleInteresChange = (raw: string) => {
+    const num = parseMilesInput(raw);
+    setInteresTotal(num);
+    setInteresInput(formatMilesOrEmpty(num));
+
+    const nuevoTotal = capitalTotalFacturas + num;
+    setCheques((prev) => {
+      if (prev.length === 0) return prev;
+      const anyManual = prev.some((r) => r.montoManual);
+      if (!anyManual) {
+        const montos = splitEqualMontos(nuevoTotal, prev.length);
+        return prev.map((r, idx) => ({
+          ...r,
+          montoCheque: montos[idx],
+          montoInput: formatMilesOrEmpty(montos[idx]),
+        }));
+      }
+      // Si hay ediciones manuales, ajustar proporcionalmente sobre las filas no manuales o todas
+      const sumPrev = prev.reduce((s, r) => s + r.montoCheque, 0);
+      if (sumPrev <= 0) {
+        const montos = splitEqualMontos(nuevoTotal, prev.length);
+        return prev.map((r, idx) => ({
+          ...r,
+          montoCheque: montos[idx],
+          montoInput: formatMilesOrEmpty(montos[idx]),
+        }));
+      }
+      let acum = 0;
+      return prev.map((r, idx) => {
+        const nuevoMonto =
+          idx === prev.length - 1
+            ? Math.max(0, nuevoTotal - acum)
+            : Math.round(nuevoTotal * (r.montoCheque / sumPrev));
+        acum += nuevoMonto;
+        return {
+          ...r,
+          montoCheque: nuevoMonto,
+          montoInput: formatMilesOrEmpty(nuevoMonto),
+        };
+      });
+    });
+  };
+
+  const handleCantChequesChange = (nextCount: number) => {
+    const clean = Math.max(1, Math.min(24, Math.round(nextCount || 1)));
+    setCantCheques(clean);
+    setErrorMsg(null);
+    regenerarGrillaCompleta({ count: clean });
+  };
+
+  const handleFolioInicialChange = (val: string) => {
+    setFolioInicial(val);
+    setCheques((prev) =>
+      prev.map((r, idx) => ({
+        ...r,
+        numeroCheque: buildFolioCorrelativo(val, idx),
+      }))
+    );
+  };
+
+  const handleBancoAsistenteChange = (val: string) => {
+    const prevBanco = prevBancoAsistenteRef.current.trim();
+    setBancoAsistente(val);
+    prevBancoAsistenteRef.current = val;
+    setCheques((prev) =>
+      prev.map((r) => {
+        const current = r.bancoEmisor.trim();
+        if (!current || current === prevBanco) {
+          return { ...r, bancoEmisor: val };
+        }
+        return r;
+      })
+    );
+  };
+
+  const handleFechaPrimerChequeChange = (val: string) => {
+    setFechaPrimerCheque(val);
+    if (!isValidISODate(val)) return;
+    setCheques((prev) =>
+      prev.map((r, idx) => ({
+        ...r,
+        fechaVencimiento: calcFechaCuota(val, idx, frecuencia),
+      }))
+    );
+  };
+
+  const handleFrecuenciaChange = (nextFreq: FrecuenciaCuotas) => {
+    setFrecuencia(nextFreq);
+    if (!isValidISODate(fechaPrimerCheque)) return;
+    setCheques((prev) =>
+      prev.map((r, idx) => ({
+        ...r,
+        fechaVencimiento: calcFechaCuota(fechaPrimerCheque, idx, nextFreq),
+      }))
+    );
   };
 
   const handleAddRow = () => {
     const last = cheques[cheques.length - 1];
-    const lastFolioNum = last ? Number(last.numeroCheque.replace(/\D/g, "")) : NaN;
-    const nextFolio =
-      last && last.numeroCheque.trim() !== "" && !Number.isNaN(lastFolioNum)
-        ? String(lastFolioNum + 1)
-        : "";
-    const nextFecha = last
-      ? addDaysISO(last.fechaVencimiento, frecuencia === "SEMANAL" ? 7 : 30)
+    const nextFolio = last?.numeroCheque
+      ? buildFolioCorrelativo(last.numeroCheque, 1)
+      : buildFolioCorrelativo(folioInicial, cheques.length);
+    const nextFecha = last?.fechaVencimiento
+      ? calcFechaCuota(last.fechaVencimiento, 1, frecuencia)
       : fechaPrimerCheque;
     const restante = Math.max(0, totalOperacion - totalChequesGirados);
 
-    setCheques((prev) => [
-      ...prev,
-      {
-        id: `row-${Date.now()}-${prev.length}`,
-        numeroCheque: nextFolio,
-        bancoEmisor: last?.bancoEmisor || bancoAsistente || "GBV CAPITALES",
-        fechaVencimiento: nextFecha,
-        montoCheque: restante,
-      },
-    ]);
+    setCheques((prev) => {
+      const next = [
+        ...prev,
+        {
+          tempId: nextTempId(),
+          numeroCheque: nextFolio,
+          bancoEmisor: last?.bancoEmisor || bancoAsistente.trim(),
+          fechaVencimiento: nextFecha,
+          montoCheque: restante,
+          montoInput: formatMilesOrEmpty(restante),
+          montoManual: false,
+        },
+      ];
+      setCantCheques(next.length);
+      return next;
+    });
   };
 
-  const handleRemoveRow = (id: string) => {
+  const handleRemoveRow = (tempId: string) => {
     if (cheques.length <= 1) return;
-    setCheques((prev) => prev.filter((r) => r.id !== id));
+    setCheques((prev) => {
+      const next = prev.filter((r) => r.tempId !== tempId);
+      setCantCheques(next.length);
+      return next;
+    });
   };
 
-  const handleUpdateRow = (id: string, patch: Partial<ChequeLoteRow>) => {
-    setCheques((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  const handleUpdateRow = (tempId: string, patch: Partial<ChequeLoteRow>) => {
+    setCheques((prev) =>
+      prev.map((r) => (r.tempId === tempId ? { ...r, ...patch } : r))
+    );
+  };
+
+  const recalcularMontosConFacturas = (nextIds: string[]) => {
+    const map = new Map<string, FacturaCompra>();
+    for (const f of [...facturasIniciales, ...allPendingFacturas]) {
+      map.set(f.id, f);
+    }
+    const nextCap = nextIds.reduce((s, id) => {
+      const fac = map.get(id);
+      return s + (fac ? getSaldoPendiente(fac) : 0);
+    }, 0);
+    const nextTotal = nextCap + interesTotal;
+    setCheques((prev) => {
+      if (prev.length === 0 || prev.some((r) => r.montoManual)) return prev;
+      const montos = splitEqualMontos(nextTotal, prev.length);
+      return prev.map((r, idx) => ({
+        ...r,
+        montoCheque: montos[idx],
+        montoInput: formatMilesOrEmpty(montos[idx]),
+      }));
+    });
   };
 
   const handleAddFacturaAlLote = () => {
     if (!addFacturaId) return;
     if (!selectedIds.includes(addFacturaId)) {
-      setSelectedIds((prev) => [...prev, addFacturaId]);
+      const nextIds = [...selectedIds, addFacturaId];
+      setSelectedIds(nextIds);
+      recalcularMontosConFacturas(nextIds);
     }
     setAddFacturaId("");
   };
 
   const handleRemoveFacturaDelLote = (fid: string) => {
     if (selectedIds.length <= 1) return;
-    setSelectedIds((prev) => prev.filter((id) => id !== fid));
+    const nextIds = selectedIds.filter((id) => id !== fid);
+    setSelectedIds(nextIds);
+    recalcularMontosConFacturas(nextIds);
   };
 
   const exceso = totalChequesGirados > totalOperacion;
   const menorQueInteres = totalChequesGirados < interesTotal;
   const cuadreExacto = totalChequesGirados === totalOperacion && totalOperacion > 0;
+
+  const missingFieldMessage = useMemo(() => {
+    for (let i = 0; i < cheques.length; i++) {
+      const c = cheques[i];
+      if (!c.numeroCheque.trim()) {
+        return `Falta ingresar el N° de Cheque en la fila #${i + 1}.`;
+      }
+      if (!c.bancoEmisor.trim()) {
+        return `Falta seleccionar o escribir el Banco / Entidad Emisora en la fila #${i + 1}.`;
+      }
+      if (!isValidISODate(c.fechaVencimiento)) {
+        return `Falta una Fecha de Cobro válida en la fila #${i + 1}.`;
+      }
+      if (c.montoCheque <= 0) {
+        return `El Monto del Cheque en la fila #${i + 1} debe ser mayor a $0.`;
+      }
+    }
+    return null;
+  }, [cheques]);
+
+  const canSubmit =
+    !isPending &&
+    facturasSeleccionadas.length > 0 &&
+    !exceso &&
+    !menorQueInteres &&
+    totalChequesGirados > 0 &&
+    !missingFieldMessage;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -290,7 +559,7 @@ export function CanjeChequesLoteModal({
     }
     if (exceso) {
       setErrorMsg(
-        `El Total Cheques Girados (${formatCLP(totalChequesGirados)}) excede el Total a Documentar (${formatCLP(totalOperacion)}). Ajuste los montos o el campo de intereses.`
+        `El Total Cheques Girados (${formatCLP(totalChequesGirados)}) excede el Total a Documentar (${formatCLP(totalOperacion)}).`
       );
       return;
     }
@@ -300,11 +569,9 @@ export function CanjeChequesLoteModal({
       );
       return;
     }
-    for (const c of cheques) {
-      if (!c.numeroCheque.trim() || !c.bancoEmisor.trim() || !c.fechaVencimiento || c.montoCheque <= 0) {
-        setErrorMsg("Complete N° Cheque, Banco Emisor, Fecha Cobro y Monto > $0 en todas las filas.");
-        return;
-      }
+    if (missingFieldMessage) {
+      setErrorMsg(missingFieldMessage);
+      return;
     }
 
     startTransition(async () => {
@@ -338,27 +605,30 @@ export function CanjeChequesLoteModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-3 sm:p-4 backdrop-blur-xs">
       <div className="w-[96vw] max-w-5xl rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-600 text-white shadow-xs">
+        <div className="flex items-start justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5 gap-3">
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-600 text-white shadow-xs shrink-0 mt-0.5">
               <CreditCard className="h-5 w-5" />
             </div>
             <div>
               <h3 className="text-sm sm:text-base font-bold text-slate-900">
                 Documentación / Canje Agrupado con Cheques (Estilo Flexline)
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-600">
                 {proveedorInfo.razon_social} ({formatRutDisplay(proveedorInfo.rut_proveedor)}) ·{" "}
                 <span className="font-semibold text-amber-700">
                   {facturasSeleccionadas.length} factura(s) en lote FIFO
                 </span>
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                1) Verifica facturas e ingresa intereses si aplica → 2) Elige cantidad de cheques, folio inicial, banco y 1ra fecha → 3) Ajusta cualquier fecha o monto en la tabla inferior y confirma.
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-600 transition-colors"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-600 transition-colors shrink-0"
           >
             <X className="h-5 w-5" />
           </button>
@@ -416,7 +686,6 @@ export function CanjeChequesLoteModal({
               })}
             </div>
 
-            {/* Selector opcional para sumar más facturas pendientes del mismo proveedor */}
             {otrasFacturasProveedor.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-200/80">
                 <select
@@ -449,19 +718,25 @@ export function CanjeChequesLoteModal({
           {/* 2. Campo Global Intereses por Mora Total */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 items-center">
             <div>
-              <label className="block text-xs font-bold text-slate-800 mb-1">
+              <label
+                htmlFor="interes-mora-input"
+                className="block text-xs font-bold text-slate-800 mb-1"
+              >
                 2. Intereses por Mora Total ($ CLP)
               </label>
               <div className="relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-500">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-500 pointer-events-none">
                   $
                 </span>
                 <input
+                  id="interes-mora-input"
                   type="text"
                   inputMode="numeric"
-                  value={formatMilesInput(interesTotal)}
-                  onChange={(e) => setInteresTotal(parseMilesInput(e.target.value))}
-                  className="h-9 w-full rounded-lg border border-amber-300 bg-white pl-7 pr-3 text-sm font-mono font-bold text-slate-900 focus:border-amber-500 focus:outline-none"
+                  autoComplete="off"
+                  placeholder="0"
+                  value={interesInput}
+                  onChange={(e) => handleInteresChange(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-amber-300 bg-white pl-7 pr-3 text-sm font-mono font-bold text-slate-900 placeholder:text-slate-400 focus:border-amber-500 focus:outline-none focus:ring-1 focus:ring-amber-500"
                 />
               </div>
             </div>
@@ -475,90 +750,144 @@ export function CanjeChequesLoteModal({
             </div>
           </div>
 
-          {/* 3. Asistente Rápido de Generación de Cuotas / Cheques */}
+          {/* 3. Asistente Rápido de Generación de Cheques */}
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
-            <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-700">
-              <Sparkles className="h-3.5 w-3.5 text-[#E05A10]" />
-              3. Asistente Rápido de Generación de Cheques
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-700">
+                <Sparkles className="h-3.5 w-3.5 text-[#E05A10]" />
+                3. Asistente Rápido de Generación de Cheques
+              </div>
+              <span className="text-[11px] text-slate-500">
+                Actualiza la grilla automáticamente al instante
+              </span>
             </div>
+
             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end">
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                   Cant. Cheques
                 </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={36}
+                <select
                   value={cantCheques}
-                  onChange={(e) => setCantCheques(Number(e.target.value))}
-                  className="h-8 w-full rounded-md border border-slate-300 bg-white px-2.5 text-xs font-mono"
-                />
+                  onChange={(e) => handleCantChequesChange(Number(e.target.value))}
+                  className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs font-mono font-semibold text-slate-900 focus:border-[#E05A10] focus:outline-none"
+                >
+                  {Array.from({ length: 24 }, (_, i) => i + 1).map((n) => (
+                    <option key={n} value={n}>
+                      {n} {n === 1 ? "cheque" : "cheques"}
+                    </option>
+                  ))}
+                </select>
               </div>
+
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                   N° Cheque Inicial
                 </label>
                 <input
                   type="text"
-                  placeholder="Ej: 7963"
+                  autoComplete="off"
+                  placeholder="Ej: Folio inicial"
                   value={folioInicial}
-                  onChange={(e) => setFolioInicial(e.target.value)}
-                  className="h-8 w-full rounded-md border border-slate-300 bg-white px-2.5 text-xs font-mono"
+                  onChange={(e) => handleFolioInicialChange(e.target.value)}
+                  className="h-8 w-full rounded-md border border-slate-300 bg-white px-2.5 text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:border-[#E05A10] focus:outline-none"
                 />
               </div>
+
               <div className="col-span-2 sm:col-span-1">
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Banco Emisor
+                  Banco / Entidad
                 </label>
-                <input
-                  type="text"
-                  list="bancos-canje-list"
-                  value={bancoAsistente}
-                  onChange={(e) => setBancoAsistente(e.target.value)}
-                  className="h-8 w-full rounded-md border border-slate-300 bg-white px-2.5 text-xs"
-                />
+                {bancoAsistenteManual ? (
+                  <div className="flex gap-1">
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      placeholder="Escribir banco o entidad"
+                      value={bancoAsistente}
+                      onChange={(e) => handleBancoAsistenteChange(e.target.value)}
+                      className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#E05A10] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setBancoAsistenteManual(false)}
+                      title="Volver al listado de bancos"
+                      className="h-8 px-1.5 rounded-md border border-slate-300 bg-white text-[10px] text-slate-600 hover:bg-slate-100 shrink-0"
+                    >
+                      Lista
+                    </button>
+                  </div>
+                ) : (
+                  <select
+                    value={
+                      bancosCatalogo.includes(bancoAsistente)
+                        ? bancoAsistente
+                        : bancoAsistente
+                        ? "__MANUAL__"
+                        : ""
+                    }
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (v === "__MANUAL__") {
+                        setBancoAsistenteManual(true);
+                        handleBancoAsistenteChange("");
+                      } else {
+                        handleBancoAsistenteChange(v);
+                      }
+                    }}
+                    className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-[#E05A10] focus:outline-none"
+                  >
+                    <option value="">Seleccionar banco...</option>
+                    {bancosCatalogo.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                    <option value="__MANUAL__">OTRA ENTIDAD / ESCRIBIR MANUAL...</option>
+                  </select>
+                )}
               </div>
+
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                   Fecha 1er Cheque
                 </label>
                 <input
                   type="date"
-                  value={fechaPrimerCheque}
-                  onChange={(e) => setFechaPrimerCheque(e.target.value)}
-                  className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs"
+                  value={isValidISODate(fechaPrimerCheque) ? fechaPrimerCheque : getTodayChileISO()}
+                  onChange={(e) => handleFechaPrimerChequeChange(e.target.value)}
+                  className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs font-mono text-slate-900 focus:border-[#E05A10] focus:outline-none"
                 />
               </div>
+
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                   Frecuencia
                 </label>
                 <select
                   value={frecuencia}
-                  onChange={(e) => setFrecuencia(e.target.value as "SEMANAL" | "MENSUAL")}
-                  className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs"
+                  onChange={(e) =>
+                    handleFrecuenciaChange(e.target.value as FrecuenciaCuotas)
+                  }
+                  className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-[#E05A10] focus:outline-none"
                 >
                   <option value="SEMANAL">Semanal (7 días)</option>
+                  <option value="QUINCENAL">Quincenal (15 días)</option>
                   <option value="MENSUAL">Mensual (30 días)</option>
                 </select>
               </div>
+
               <div>
                 <button
                   type="button"
-                  onClick={handleGenerarIguales}
+                  onClick={() => regenerarGrillaCompleta()}
                   className="h-8 w-full inline-flex items-center justify-center gap-1 rounded-md bg-slate-900 hover:bg-slate-800 px-2.5 text-xs font-bold text-white transition-colors"
                 >
                   <Banknote className="h-3.5 w-3.5" />
-                  Generar Cheques Iguales
+                  Recalcular Cheques
                 </button>
               </div>
             </div>
-            <datalist id="bancos-canje-list">
-              {bancosList.map((b) => (
-                <option key={b} value={b} />
-              ))}
-            </datalist>
           </div>
 
           {/* 4. Grilla Editable de Cheques */}
@@ -581,40 +910,40 @@ export function CanjeChequesLoteModal({
                 <thead className="bg-slate-50/70 text-[11px] uppercase text-slate-500 border-b border-slate-200">
                   <tr>
                     <th className="py-2 px-3 w-10">#</th>
-                    <th className="py-2 px-3">N° Cheque *</th>
-                    <th className="py-2 px-3">Banco / Entidad Emisora *</th>
-                    <th className="py-2 px-3">Fecha Cobro *</th>
-                    <th className="py-2 px-3 text-right">Monto Total Cheque ($ CLP) *</th>
+                    <th className="py-2 px-3 min-w-[120px]">N° Cheque *</th>
+                    <th className="py-2 px-3 min-w-[200px]">Banco / Entidad Emisora *</th>
+                    <th className="py-2 px-3 min-w-[145px]">Fecha Cobro *</th>
+                    <th className="py-2 px-3 text-right min-w-[155px]">Monto Total Cheque ($ CLP) *</th>
                     <th className="py-2 px-2 w-10"></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {cheques.map((row, idx) => (
-                    <tr key={row.id} className="hover:bg-slate-50/60">
+                    <tr key={row.tempId} className="hover:bg-slate-50/60">
                       <td className="py-2 px-3 font-mono text-slate-400">{idx + 1}</td>
                       <td className="py-2 px-3">
                         <input
                           type="text"
-                          required
-                          placeholder="Ej: 7963"
+                          autoComplete="off"
+                          placeholder="N° folio"
                           value={row.numeroCheque}
                           onChange={(e) =>
-                            handleUpdateRow(row.id, { numeroCheque: e.target.value })
+                            handleUpdateRow(row.tempId, { numeroCheque: e.target.value })
                           }
-                          className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs font-mono font-semibold"
+                          className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs font-mono font-semibold text-slate-900 placeholder:text-slate-400 focus:border-[#E05A10] focus:outline-none"
                         />
                       </td>
                       <td className="py-2 px-3">
                         <input
                           type="text"
-                          required
-                          list="bancos-canje-list"
-                          placeholder="Banco o Institución"
+                          autoComplete="off"
+                          list="bancos-canje-catalogo"
+                          placeholder="Seleccionar o escribir entidad"
                           value={row.bancoEmisor}
                           onChange={(e) =>
-                            handleUpdateRow(row.id, { bancoEmisor: e.target.value })
+                            handleUpdateRow(row.tempId, { bancoEmisor: e.target.value })
                           }
-                          className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs"
+                          className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#E05A10] focus:outline-none"
                         />
                       </td>
                       <td className="py-2 px-3">
@@ -622,12 +951,17 @@ export function CanjeChequesLoteModal({
                           <Calendar className="h-3.5 w-3.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
                           <input
                             type="date"
-                            required
-                            value={row.fechaVencimiento}
-                            onChange={(e) =>
-                              handleUpdateRow(row.id, { fechaVencimiento: e.target.value })
+                            value={
+                              isValidISODate(row.fechaVencimiento)
+                                ? row.fechaVencimiento
+                                : getTodayChileISO()
                             }
-                            className="h-8 w-full rounded border border-slate-300 bg-white pl-7 pr-2 text-xs font-mono"
+                            onChange={(e) =>
+                              handleUpdateRow(row.tempId, {
+                                fechaVencimiento: e.target.value,
+                              })
+                            }
+                            className="h-8 w-full rounded border border-slate-300 bg-white pl-7 pr-2 text-xs font-mono text-slate-900 focus:border-[#E05A10] focus:outline-none"
                           />
                         </div>
                       </td>
@@ -635,21 +969,25 @@ export function CanjeChequesLoteModal({
                         <input
                           type="text"
                           inputMode="numeric"
-                          required
-                          value={formatMilesInput(row.montoCheque)}
-                          onChange={(e) =>
-                            handleUpdateRow(row.id, {
-                              montoCheque: parseMilesInput(e.target.value),
-                            })
-                          }
-                          className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-right text-xs font-mono font-bold text-slate-900"
+                          autoComplete="off"
+                          placeholder="0"
+                          value={row.montoInput}
+                          onChange={(e) => {
+                            const num = parseMilesInput(e.target.value);
+                            handleUpdateRow(row.tempId, {
+                              montoCheque: num,
+                              montoInput: formatMilesOrEmpty(num),
+                              montoManual: true,
+                            });
+                          }}
+                          className="h-8 w-full rounded border border-slate-300 bg-white px-2.5 text-right text-xs font-mono font-bold text-slate-900 placeholder:text-slate-400 focus:border-[#E05A10] focus:outline-none"
                         />
                       </td>
                       <td className="py-2 px-2 text-center">
                         <button
                           type="button"
                           disabled={cheques.length <= 1}
-                          onClick={() => handleRemoveRow(row.id)}
+                          onClick={() => handleRemoveRow(row.tempId)}
                           className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
                           title="Eliminar fila"
                         >
@@ -661,6 +999,11 @@ export function CanjeChequesLoteModal({
                 </tbody>
               </table>
             </div>
+            <datalist id="bancos-canje-catalogo">
+              {bancosCatalogo.map((b) => (
+                <option key={b} value={b} />
+              ))}
+            </datalist>
           </div>
 
           {/* 5. Panel de Cuadre Financiero en Vivo */}
@@ -762,26 +1105,32 @@ export function CanjeChequesLoteModal({
           </div>
 
           {/* Botones */}
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              disabled={isPending || exceso || menorQueInteres || totalChequesGirados <= 0}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-bold text-white shadow-sm transition-colors disabled:opacity-50"
-            >
-              {isPending ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <CheckCircle2 className="h-3.5 w-3.5" />
-              )}
-              Confirmar Canje Agrupado ({cheques.length} cheque{cheques.length === 1 ? "" : "s"})
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+            <div className="text-[11px] text-amber-700 font-medium">
+              {missingFieldMessage ? missingFieldMessage : ""}
+            </div>
+            <div className="flex items-center gap-2 ml-auto">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={!canSubmit}
+                title={missingFieldMessage || undefined}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-bold text-white shadow-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                )}
+                Confirmar Canje Agrupado ({cheques.length} cheque{cheques.length === 1 ? "" : "s"})
+              </button>
+            </div>
           </div>
         </form>
       </div>
