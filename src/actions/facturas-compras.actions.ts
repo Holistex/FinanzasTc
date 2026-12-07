@@ -1,5 +1,6 @@
 "use server";
 
+import crypto from "node:crypto";
 import { revalidatePath } from "next/cache";
 import {
   createServerSupabaseClient,
@@ -1829,14 +1830,477 @@ export async function registrarChequesCompraAction(
 /** Alias para compatibilidad con llamadas de emisión de cheques */
 export const emitirChequeCompraAction = registrarChequesCompraAction;
 
+export interface EmitirCanjeChequesLoteInput {
+  facturas: Array<{
+    facturaId: string;
+    saldoPendiente?: number;
+  }>;
+  interesTotal: number;
+  cheques: Array<{
+    numeroCheque: string;
+    bancoEmisor: string;
+    fechaVencimiento: string;
+    montoCheque: number;
+    observacion?: string;
+  }>;
+}
+
+/**
+ * Emite un Canje Agrupado Multi-Factura -> Multi-Cheque con Interés Global (Estilo Flexline).
+ * Separa capital e interés proporcionalmente por cheque y distribuye el capital en orden FIFO
+ * (facturas más atrasadas primero), actualizando `cheques_compras` y `facturas_compras`.
+ */
+export async function emitirCanjeChequesLoteAction(
+  input: EmitirCanjeChequesLoteInput
+): Promise<{
+  success: boolean;
+  canjeLoteId?: string;
+  facturasCubiertas?: number;
+  facturasParciales?: number;
+  totalChequesEmitidos?: number;
+  error?: string;
+}> {
+  const auth = await assertCanManage(["facturas_compras", "compras_global"]);
+  if (!auth.authorized) {
+    return { success: false, error: auth.error || "Acceso denegado." };
+  }
+
+  try {
+    if (!input.facturas || input.facturas.length === 0) {
+      return { success: false, error: "Debe seleccionar al menos una factura para el canje." };
+    }
+    if (!input.cheques || input.cheques.length === 0) {
+      return { success: false, error: "Debe ingresar al menos un cheque." };
+    }
+
+    for (const c of input.cheques) {
+      if (!c.numeroCheque.trim()) {
+        return { success: false, error: "Todos los cheques deben tener un N° de Cheque." };
+      }
+      if (!c.bancoEmisor.trim()) {
+        return { success: false, error: "Todos los cheques deben tener un Banco / Entidad Emisora." };
+      }
+      if (!c.fechaVencimiento) {
+        return { success: false, error: "Todos los cheques deben tener Fecha de Cobro." };
+      }
+      if (!c.montoCheque || Math.round(Number(c.montoCheque)) <= 0) {
+        return { success: false, error: "El monto de cada cheque debe ser mayor a $0." };
+      }
+    }
+
+    const interesGlobal = Math.max(0, Math.round(Number(input.interesTotal || 0)));
+    const totalCheques = input.cheques.reduce(
+      (sum, c) => sum + Math.round(Number(c.montoCheque || 0)),
+      0
+    );
+
+    if (totalCheques < interesGlobal) {
+      return {
+        success: false,
+        error: `El total de cheques (${formatCLP(totalCheques)}) no puede ser menor que los intereses por mora (${formatCLP(interesGlobal)}).`,
+      };
+    }
+
+    const facturaIds = Array.from(new Set(input.facturas.map((f) => f.facturaId)));
+    const db = readLocalDb();
+    if (!db.facturas_compras) db.facturas_compras = [];
+    if (!db.cheques_compras) db.cheques_compras = [];
+
+    const hasSupa = isServerSupabaseConfigured();
+    const supabase = hasSupa ? await createServerSupabaseClient() : null;
+
+    // 1. Cargar facturas reales desde Supabase o LocalDB
+    const facturasMap = new Map<string, FacturaCompra>();
+    const neteadoPorFactura = new Map<string, number>();
+    const pagadoPorFactura = new Map<string, number>();
+
+    if (supabase) {
+      const [{ data: supaFacs, error: errFacs }, { data: supaNeteos }, { data: supaPagos }] =
+        await Promise.all([
+          supabase.from("facturas_compras").select("*").in("id", facturaIds),
+          supabase.from("neteos_compras").select("factura_id, monto_neteado").in("factura_id", facturaIds),
+          supabase.from("pagos_facturas_compras").select("factura_id, monto_pagado").in("factura_id", facturaIds),
+        ]);
+
+      if (errFacs) {
+        return { success: false, error: `Error al consultar facturas: ${errFacs.message}` };
+      }
+
+      for (const n of supaNeteos || []) {
+        const fid = String((n as Record<string, unknown>).factura_id || "");
+        neteadoPorFactura.set(
+          fid,
+          (neteadoPorFactura.get(fid) || 0) + Number((n as Record<string, unknown>).monto_neteado || 0)
+        );
+      }
+      for (const p of supaPagos || []) {
+        const fid = String((p as Record<string, unknown>).factura_id || "");
+        pagadoPorFactura.set(
+          fid,
+          (pagadoPorFactura.get(fid) || 0) + Number((p as Record<string, unknown>).monto_pagado || 0)
+        );
+      }
+
+      for (const r of (supaFacs || []) as Array<Record<string, unknown>>) {
+        facturasMap.set(String(r.id), {
+          id: String(r.id),
+          nro: Number(r.nro || 0),
+          tipo_doc: Number(r.tipo_doc || 33),
+          tipo_compra: r.tipo_compra ? String(r.tipo_compra) : null,
+          rut_proveedor: String(r.rut_proveedor || ""),
+          razon_social: String(r.razon_social || ""),
+          folio: Number(r.folio || 0),
+          fecha_docto: String(r.fecha_docto || ""),
+          fecha_vencimiento: String(r.fecha_vencimiento || ""),
+          monto_total: Number(r.monto_total || 0),
+          monto_saldo: Number(r.monto_saldo ?? r.monto_total ?? 0),
+          deuda_proveedor: Number(r.deuda_proveedor ?? r.monto_saldo ?? r.monto_total ?? 0),
+          estado: (r.estado as EstadoFacturaCompra) || "DEUDA_PROVEEDOR",
+          created_at: String(r.created_at || new Date().toISOString()),
+        });
+      }
+    }
+
+    for (const fid of facturaIds) {
+      if (!facturasMap.has(fid)) {
+        const localFac = db.facturas_compras.find((f) => f.id === fid);
+        if (localFac) {
+          facturasMap.set(fid, localFac);
+          const netLocal = (db.neteos_compras || [])
+            .filter((n) => n.factura_id === fid)
+            .reduce((s, n) => s + Number(n.monto_neteado || 0), 0);
+          const pagLocal = (db.pagos_compras || [])
+            .filter((p) => p.factura_id === fid)
+            .reduce((s, p) => s + Number(p.monto_pagado || 0), 0);
+          neteadoPorFactura.set(fid, netLocal);
+          pagadoPorFactura.set(fid, pagLocal);
+        }
+      }
+    }
+
+    if (facturasMap.size !== facturaIds.length) {
+      return {
+        success: false,
+        error: "Una o más facturas seleccionadas no fueron encontradas en la base de datos.",
+      };
+    }
+
+    const rutsUnicos = new Set(
+      Array.from(facturasMap.values()).map((f) => normalizeRut(f.rut_proveedor))
+    );
+    if (rutsUnicos.size > 1) {
+      return {
+        success: false,
+        error: "Todas las facturas del canje agrupado deben pertenecer al mismo proveedor (RUT).",
+      };
+    }
+
+    // 2. Preparar facturas ordenadas FIFO (vencimiento ascendente -> fecha_docto -> folio)
+    const inputSaldoMap = new Map(
+      input.facturas.map((f) => [f.facturaId, f.saldoPendiente])
+    );
+
+    const facturasPrep = Array.from(facturasMap.values())
+      .map((fac) => {
+        const yaNeteado = neteadoPorFactura.get(fac.id) || 0;
+        const yaPagado = pagadoPorFactura.get(fac.id) || 0;
+        const saldoDbCalculado = Math.max(
+          0,
+          Number(fac.monto_total || 0) - yaNeteado - yaPagado
+        );
+        const saldoOverride = inputSaldoMap.get(fac.id);
+        const saldoPendiente =
+          saldoOverride !== undefined && saldoOverride > 0
+            ? Math.min(Math.round(saldoOverride), saldoDbCalculado || Math.round(saldoOverride))
+            : saldoDbCalculado;
+        return {
+          fac,
+          saldoPendiente,
+          saldoRemanente: saldoPendiente,
+          capitalCubierto: 0,
+          foliosCheques: new Set<string>(),
+          bancosCheques: new Set<string>(),
+          fechasCheques: [] as string[],
+        };
+      })
+      .filter((item) => item.saldoPendiente > 0)
+      .sort((a, b) => {
+        const vA = String(a.fac.fecha_vencimiento || a.fac.fecha_docto || "");
+        const vB = String(b.fac.fecha_vencimiento || b.fac.fecha_docto || "");
+        const cmpV = vA.localeCompare(vB);
+        if (cmpV !== 0) return cmpV;
+        const dCmp = String(a.fac.fecha_docto || "").localeCompare(String(b.fac.fecha_docto || ""));
+        if (dCmp !== 0) return dCmp;
+        return Number(a.fac.folio) - Number(b.fac.folio);
+      });
+
+    if (facturasPrep.length === 0) {
+      return { success: false, error: "Las facturas seleccionadas no tienen saldo pendiente por documentar." };
+    }
+
+    const capitalTotalFacturas = facturasPrep.reduce((s, f) => s + f.saldoPendiente, 0);
+    const totalOperacion = capitalTotalFacturas + interesGlobal;
+
+    if (totalCheques > totalOperacion) {
+      return {
+        success: false,
+        error: `El total de cheques (${formatCLP(totalCheques)}) excede el Total a Documentar (${formatCLP(totalOperacion)}). Ajuste los montos o el campo de intereses.`,
+      };
+    }
+
+    // 3. Ordenar cheques por fecha de vencimiento ascendente y separar Capital / Interés proporcional
+    const chequesOrdenados = [...input.cheques].sort((a, b) =>
+      a.fechaVencimiento.localeCompare(b.fechaVencimiento)
+    );
+
+    let interesAcum = 0;
+    const chequesPrep = chequesOrdenados.map((c, idx) => {
+      const montoTotal = Math.round(Number(c.montoCheque || 0));
+      const interesCheque =
+        idx === chequesOrdenados.length - 1
+          ? Math.max(0, interesGlobal - interesAcum)
+          : Math.min(
+              montoTotal,
+              Math.round(interesGlobal * (montoTotal / totalCheques))
+            );
+      interesAcum += interesCheque;
+      const capitalCheque = Math.max(0, montoTotal - interesCheque);
+      return {
+        numeroCheque: c.numeroCheque.trim(),
+        bancoEmisor: c.bancoEmisor.trim(),
+        fechaVencimiento: c.fechaVencimiento,
+        observacion: c.observacion?.trim() || "",
+        montoTotal,
+        interesCheque,
+        capitalCheque,
+      };
+    });
+
+    // 4. Algoritmo FIFO de dos punteros para distribuir tramos en cheques_compras
+    const canjeLoteId = crypto.randomUUID();
+    const nowIso = new Date().toISOString();
+    const tramos: ChequeCompra[] = [];
+
+    let fi = 0;
+    let ci = 0;
+    let facSalRem = facturasPrep[0].saldoRemanente;
+    let chkCapRem = chequesPrep[0].capitalCheque;
+    let chkIntRem = chequesPrep[0].interesCheque;
+
+    while (fi < facturasPrep.length && ci < chequesPrep.length) {
+      if (facSalRem <= 0) {
+        fi++;
+        if (fi < facturasPrep.length) {
+          facSalRem = facturasPrep[fi].saldoRemanente;
+        }
+        continue;
+      }
+      if (chkCapRem <= 0 && chkIntRem <= 0) {
+        ci++;
+        if (ci < chequesPrep.length) {
+          chkCapRem = chequesPrep[ci].capitalCheque;
+          chkIntRem = chequesPrep[ci].interesCheque;
+        }
+        continue;
+      }
+
+      const fTarget = facturasPrep[fi];
+      const cSource = chequesPrep[ci];
+      const capTramo = Math.min(chkCapRem, facSalRem);
+      const esUltimoTramoCheque = chkCapRem - capTramo <= 0;
+      const intTramo = esUltimoTramoCheque
+        ? chkIntRem
+        : cSource.capitalCheque > 0
+        ? Math.min(
+            chkIntRem,
+            Math.round(cSource.interesCheque * (capTramo / cSource.capitalCheque))
+          )
+        : 0;
+      const montoTramo = capTramo + intTramo;
+
+      tramos.push({
+        id: crypto.randomUUID(),
+        factura_id: fTarget.fac.id,
+        canje_lote_id: canjeLoteId,
+        numero_cheque: cSource.numeroCheque,
+        banco_emisor: cSource.bancoEmisor,
+        fecha_vencimiento: cSource.fechaVencimiento,
+        monto_capital: capTramo,
+        monto_interes: intTramo,
+        monto_cheque: montoTramo,
+        estado: "EMITIDO",
+        observacion: `[LOTE:${canjeLoteId}]${cSource.observacion ? ` ${cSource.observacion}` : ""}`,
+        created_at: nowIso,
+      });
+
+      chkCapRem -= capTramo;
+      chkIntRem -= intTramo;
+      facSalRem -= capTramo;
+      fTarget.saldoRemanente = facSalRem;
+      fTarget.capitalCubierto += capTramo;
+      fTarget.foliosCheques.add(cSource.numeroCheque);
+      fTarget.bancosCheques.add(cSource.bancoEmisor);
+      fTarget.fechasCheques.push(cSource.fechaVencimiento);
+    }
+
+    // 5. Persistir en cheques_compras y facturas_compras (Supabase + LocalDB)
+    db.cheques_compras.push(...tramos);
+
+    let facturasCubiertas = 0;
+    let facturasParciales = 0;
+
+    for (const item of facturasPrep) {
+      if (item.capitalCubierto <= 0) continue;
+      const cubiertaTotal = item.saldoRemanente <= 0;
+      if (cubiertaTotal) facturasCubiertas++;
+      else facturasParciales++;
+
+      const foliosStr = Array.from(item.foliosCheques).join(", ");
+      const bancoStr = Array.from(item.bancosCheques)[0] || chequesPrep[0].bancoEmisor;
+      const minFechaVcto = [...item.fechasCheques].sort()[0] || chequesPrep[0].fechaVencimiento;
+      const nuevoEstado: EstadoFacturaCompra = cubiertaTotal ? "CHEQUE" : "DEUDA_PROVEEDOR";
+      const nuevoSaldoDb = cubiertaTotal ? item.saldoPendiente : item.saldoRemanente;
+
+      let localIdx = db.facturas_compras.findIndex((f) => f.id === item.fac.id);
+      if (localIdx === -1) {
+        db.facturas_compras.unshift({ ...item.fac });
+        localIdx = 0;
+      }
+      const targetLocal = db.facturas_compras[localIdx];
+      targetLocal.estado = nuevoEstado;
+      targetLocal.modalidad = nuevoEstado;
+      targetLocal.modalidad_pago = nuevoEstado;
+      targetLocal.monto_saldo = nuevoSaldoDb;
+      (targetLocal as unknown as Record<string, unknown>).saldo_pendiente = nuevoSaldoDb;
+      targetLocal.deuda_proveedor = nuevoSaldoDb;
+      targetLocal.numero_cheque = foliosStr || null;
+      targetLocal.banco_emisor = bancoStr;
+      targetLocal.fecha_vencimiento_cheque = cubiertaTotal ? minFechaVcto : null;
+      if (cubiertaTotal) {
+        targetLocal.fecha_vencimiento = minFechaVcto;
+      }
+      targetLocal.updated_at = nowIso;
+    }
+
+    writeLocalDb(db);
+
+    if (supabase) {
+      const supaRowsFull = tramos.map((t) => ({
+        id: t.id,
+        factura_id: t.factura_id,
+        canje_lote_id: t.canje_lote_id,
+        numero_cheque: t.numero_cheque,
+        banco_emisor: t.banco_emisor,
+        fecha_vencimiento: t.fecha_vencimiento,
+        monto_cheque: t.monto_cheque,
+        monto_capital: t.monto_capital ?? t.monto_cheque,
+        monto_interes: t.monto_interes ?? 0,
+        estado: t.estado,
+        observacion: t.observacion ?? null,
+        created_at: t.created_at,
+      }));
+
+      const { error: errIns } = await supabase.from("cheques_compras").insert(supaRowsFull);
+      if (errIns) {
+        // Fallback si aún no se ha aplicado la columna canje_lote_id en Supabase
+        const supaRowsCompat = tramos.map((t) => ({
+          id: t.id,
+          factura_id: t.factura_id,
+          numero_cheque: t.numero_cheque,
+          banco_emisor: t.banco_emisor,
+          fecha_vencimiento: t.fecha_vencimiento,
+          monto_cheque: t.monto_cheque,
+          monto_capital: t.monto_capital ?? t.monto_cheque,
+          monto_interes: t.monto_interes ?? 0,
+          estado: t.estado,
+          observacion: t.observacion ?? null,
+          created_at: t.created_at,
+        }));
+        const { error: errCompat } = await supabase
+          .from("cheques_compras")
+          .insert(supaRowsCompat);
+        if (errCompat) {
+          return {
+            success: false,
+            error: `Error al registrar cheques en lote: ${errCompat.message}`,
+          };
+        }
+      }
+
+      for (const item of facturasPrep) {
+        if (item.capitalCubierto <= 0) continue;
+        const cubiertaTotal = item.saldoRemanente <= 0;
+        const foliosStr = Array.from(item.foliosCheques).join(", ");
+        const bancoStr = Array.from(item.bancosCheques)[0] || chequesPrep[0].bancoEmisor;
+        const minFechaVcto = [...item.fechasCheques].sort()[0] || chequesPrep[0].fechaVencimiento;
+        const nuevoEstado: EstadoFacturaCompra = cubiertaTotal ? "CHEQUE" : "DEUDA_PROVEEDOR";
+        const nuevoSaldoDb = cubiertaTotal ? item.saldoPendiente : item.saldoRemanente;
+
+        const updatePayload: Record<string, unknown> = {
+          estado: nuevoEstado,
+          modalidad: nuevoEstado,
+          modalidad_pago: nuevoEstado,
+          monto_saldo: nuevoSaldoDb,
+          saldo_pendiente: nuevoSaldoDb,
+          deuda_proveedor: nuevoSaldoDb,
+          numero_cheque: foliosStr || null,
+          banco_emisor: bancoStr,
+          fecha_vencimiento_cheque: cubiertaTotal ? minFechaVcto : null,
+          updated_at: nowIso,
+        };
+        if (cubiertaTotal) {
+          updatePayload.fecha_vencimiento = minFechaVcto;
+        }
+
+        const { error: updErr } = await supabase
+          .from("facturas_compras")
+          .update(updatePayload)
+          .eq("id", item.fac.id);
+
+        if (updErr) {
+          delete updatePayload.modalidad;
+          delete updatePayload.saldo_pendiente;
+          delete updatePayload.deuda_proveedor;
+          await supabase
+            .from("facturas_compras")
+            .update(updatePayload)
+            .eq("id", item.fac.id);
+        }
+      }
+    }
+
+    revalidatePath("/compras-tensacon/facturas-compras");
+    revalidatePath("/compras-tensacon/compromisos");
+    revalidatePath("/compras-tensacon/deuda-proveedores");
+
+    return {
+      success: true,
+      canjeLoteId,
+      facturasCubiertas,
+      facturasParciales,
+      totalChequesEmitidos: totalCheques,
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error inesperado al emitir el canje agrupado con cheques.",
+    };
+  }
+}
+
 /**
  * Reversa un cheque emitido (exclusivo perfil ADMINISTRADOR):
  * Elimina el cheque de cheques_compras y restaura la factura a Facturas Pendientes / Cartera.
+ * Si reversarLote=true, revierte todo el Canje Agrupado y restaura todas las facturas vinculadas.
  */
 export async function reversarChequeCompraAction(params: {
   facturaId: string;
   chequeId?: string | null;
-}): Promise<{ success: boolean; error?: string }> {
+  reversarLote?: boolean;
+}): Promise<{ success: boolean; facturasRestauradas?: number; error?: string }> {
   try {
     await assertIsAdmin();
   } catch {
@@ -1856,20 +2320,102 @@ export async function reversarChequeCompraAction(params: {
     if (!db.cheques_compras) db.cheques_compras = [];
     if (!db.facturas_compras) db.facturas_compras = [];
 
-    if (params.chequeId) {
-      db.cheques_compras = db.cheques_compras.filter(
-        (c) => c.id !== params.chequeId
-      );
-    } else {
-      db.cheques_compras = db.cheques_compras.filter(
-        (c) => c.factura_id !== params.facturaId
-      );
-    }
+    const extractLoteId = (c: ChequeCompra): string | null => {
+      if (c.canje_lote_id) return String(c.canje_lote_id);
+      const match = String(c.observacion || "").match(/\[LOTE:([^\]]+)\]/);
+      return match ? match[1] : null;
+    };
 
+    const affectedFacturaIds = new Set<string>([params.facturaId]);
+    const chequesAEliminarIds = new Set<string>();
+
+    // Identificar cheques y facturas vinculadas si se solicita reversarLote
     if (isServerSupabaseConfigured()) {
       const supabase = await createServerSupabaseClient();
 
-      if (params.chequeId) {
+      if (params.reversarLote) {
+        const { data: facCheques } = await supabase
+          .from("cheques_compras")
+          .select("*")
+          .eq("factura_id", params.facturaId);
+
+        const seedCheques = (facCheques || []) as ChequeCompra[];
+        const targetCheques = params.chequeId
+          ? seedCheques.filter((c) => c.id === params.chequeId)
+          : seedCheques;
+
+        const loteIds = Array.from(
+          new Set(targetCheques.map(extractLoteId).filter(Boolean) as string[])
+        );
+        const folios = Array.from(
+          new Set(targetCheques.map((c) => String(c.numero_cheque || "").trim()).filter(Boolean))
+        );
+
+        let relacionados: ChequeCompra[] = [];
+        if (loteIds.length > 0) {
+          const { data: byLote } = await supabase
+            .from("cheques_compras")
+            .select("*")
+            .in("canje_lote_id", loteIds);
+          if (byLote && byLote.length > 0) {
+            relacionados = byLote as ChequeCompra[];
+          }
+        }
+        if (relacionados.length === 0 && folios.length > 0) {
+          const { data: byFolio } = await supabase
+            .from("cheques_compras")
+            .select("*")
+            .in("numero_cheque", folios);
+          if (byFolio && byFolio.length > 0) {
+            // Filtrar por el mismo RUT de proveedor para evitar colisiones entre proveedores distintos
+            const { data: seedFac } = await supabase
+              .from("facturas_compras")
+              .select("rut_proveedor")
+              .eq("id", params.facturaId)
+              .maybeSingle();
+            const seedRut = seedFac
+              ? normalizeRut(String((seedFac as Record<string, unknown>).rut_proveedor || ""))
+              : "";
+            const relFacIds = Array.from(
+              new Set((byFolio as ChequeCompra[]).map((c) => c.factura_id))
+            );
+            const { data: relFacs } = await supabase
+              .from("facturas_compras")
+              .select("id, rut_proveedor")
+              .in("id", relFacIds);
+            const validFacIds = new Set(
+              ((relFacs || []) as Array<Record<string, unknown>>)
+                .filter(
+                  (rf) =>
+                    !seedRut ||
+                    normalizeRut(String(rf.rut_proveedor || "")) === seedRut
+                )
+                .map((rf) => String(rf.id))
+            );
+            relacionados = (byFolio as ChequeCompra[]).filter((c) =>
+              validFacIds.has(c.factura_id)
+            );
+          }
+        }
+
+        for (const rc of relacionados) {
+          chequesAEliminarIds.add(rc.id);
+          affectedFacturaIds.add(rc.factura_id);
+        }
+      }
+
+      if (chequesAEliminarIds.size > 0) {
+        const idsArr = Array.from(chequesAEliminarIds);
+        db.cheques_compras = db.cheques_compras.filter((c) => !chequesAEliminarIds.has(c.id));
+        const { error: delErr } = await supabase
+          .from("cheques_compras")
+          .delete()
+          .in("id", idsArr);
+        if (delErr) {
+          return { success: false, error: `Error al eliminar cheques del lote: ${delErr.message}` };
+        }
+      } else if (params.chequeId) {
+        db.cheques_compras = db.cheques_compras.filter((c) => c.id !== params.chequeId);
         const { error: delErr } = await supabase
           .from("cheques_compras")
           .delete()
@@ -1878,6 +2424,9 @@ export async function reversarChequeCompraAction(params: {
           return { success: false, error: `Error al eliminar cheque: ${delErr.message}` };
         }
       } else {
+        db.cheques_compras = db.cheques_compras.filter(
+          (c) => c.factura_id !== params.facturaId
+        );
         const { error: delErr } = await supabase
           .from("cheques_compras")
           .delete()
@@ -1887,114 +2436,156 @@ export async function reversarChequeCompraAction(params: {
         }
       }
 
-      const [{ data: supaFac }, { data: remCheques }, { data: remNeteos }] =
-        await Promise.all([
-          supabase
-            .from("facturas_compras")
-            .select("*")
-            .eq("id", params.facturaId)
-            .maybeSingle(),
-          supabase
-            .from("cheques_compras")
-            .select("*")
-            .eq("factura_id", params.facturaId),
-          supabase
-            .from("neteos_compras")
-            .select("monto_neteado")
-            .eq("factura_id", params.facturaId),
-        ]);
+      for (const fid of Array.from(affectedFacturaIds)) {
+        const [{ data: supaFac }, { data: remCheques }, { data: remNeteos }] =
+          await Promise.all([
+            supabase
+              .from("facturas_compras")
+              .select("*")
+              .eq("id", fid)
+              .maybeSingle(),
+            supabase
+              .from("cheques_compras")
+              .select("*")
+              .eq("factura_id", fid),
+            supabase
+              .from("neteos_compras")
+              .select("monto_neteado")
+              .eq("factura_id", fid),
+          ]);
 
-      if (supaFac) {
-        const facRec = supaFac as Record<string, unknown>;
-        const totalNeteado = (remNeteos || []).reduce(
-          (acc: number, n: { monto_neteado?: number }) =>
-            acc + Number(n.monto_neteado || 0),
-          0
-        );
-        const montoTotalSinCheques = Math.max(
-          0,
-          Number(facRec.monto_total || 0) - totalNeteado
-        );
-        const remaining = (remCheques || []) as ChequeCompra[];
+        if (supaFac) {
+          const facRec = supaFac as Record<string, unknown>;
+          const totalNeteado = (remNeteos || []).reduce(
+            (acc: number, n: { monto_neteado?: number }) =>
+              acc + Number(n.monto_neteado || 0),
+            0
+          );
+          const montoTotalSinCheques = Math.max(
+            0,
+            Number(facRec.monto_total || 0) - totalNeteado
+          );
+          const remaining = (remCheques || []) as ChequeCompra[];
 
-        const updatePayload: Record<string, unknown> =
-          remaining.length > 0
-            ? {
-                estado: "CHEQUE",
-                modalidad: "CHEQUE",
-                modalidad_pago: "CHEQUE",
-                numero_cheque: remaining.map((c) => c.numero_cheque).join(", "),
-                banco_emisor: remaining[0].banco_emisor,
-                fecha_vencimiento_cheque: remaining[0].fecha_vencimiento,
-                fecha_vencimiento: remaining[0].fecha_vencimiento,
-                monto_saldo: montoTotalSinCheques,
-                saldo_pendiente: montoTotalSinCheques,
-                deuda_proveedor: montoTotalSinCheques,
-                updated_at: nowIso,
-              }
-            : {
-                estado: "DEUDA_PROVEEDOR",
-                modalidad: "DEUDA_PROVEEDOR",
-                modalidad_pago: "DEUDA_PROVEEDOR",
-                numero_cheque: null,
-                banco_emisor: null,
-                fecha_vencimiento_cheque: null,
-                monto_saldo: montoTotalSinCheques,
-                saldo_pendiente: montoTotalSinCheques,
-                deuda_proveedor: montoTotalSinCheques,
-                updated_at: nowIso,
-              };
+          const updatePayload: Record<string, unknown> =
+            remaining.length > 0
+              ? {
+                  estado: "CHEQUE",
+                  modalidad: "CHEQUE",
+                  modalidad_pago: "CHEQUE",
+                  numero_cheque: remaining.map((c) => c.numero_cheque).join(", "),
+                  banco_emisor: remaining[0].banco_emisor,
+                  fecha_vencimiento_cheque: remaining[0].fecha_vencimiento,
+                  fecha_vencimiento: remaining[0].fecha_vencimiento,
+                  monto_saldo: montoTotalSinCheques,
+                  saldo_pendiente: montoTotalSinCheques,
+                  deuda_proveedor: montoTotalSinCheques,
+                  updated_at: nowIso,
+                }
+              : {
+                  estado: "DEUDA_PROVEEDOR",
+                  modalidad: "DEUDA_PROVEEDOR",
+                  modalidad_pago: "DEUDA_PROVEEDOR",
+                  numero_cheque: null,
+                  banco_emisor: null,
+                  fecha_vencimiento_cheque: null,
+                  monto_saldo: montoTotalSinCheques,
+                  saldo_pendiente: montoTotalSinCheques,
+                  deuda_proveedor: montoTotalSinCheques,
+                  updated_at: nowIso,
+                };
 
-        const { error: updErr } = await supabase
-          .from("facturas_compras")
-          .update(updatePayload)
-          .eq("id", params.facturaId);
-
-        if (updErr) {
-          delete updatePayload.modalidad;
-          delete updatePayload.saldo_pendiente;
-          delete updatePayload.deuda_proveedor;
-          await supabase
+          const { error: updErr } = await supabase
             .from("facturas_compras")
             .update(updatePayload)
-            .eq("id", params.facturaId);
+            .eq("id", fid);
+
+          if (updErr) {
+            delete updatePayload.modalidad;
+            delete updatePayload.saldo_pendiente;
+            delete updatePayload.deuda_proveedor;
+            await supabase
+              .from("facturas_compras")
+              .update(updatePayload)
+              .eq("id", fid);
+          }
         }
+      }
+    } else {
+      if (params.reversarLote) {
+        const seedCheques = db.cheques_compras.filter((c) =>
+          params.chequeId ? c.id === params.chequeId : c.factura_id === params.facturaId
+        );
+        const loteIds = new Set(seedCheques.map(extractLoteId).filter(Boolean) as string[]);
+        const folios = new Set(
+          seedCheques.map((c) => String(c.numero_cheque || "").trim()).filter(Boolean)
+        );
+        const seedRut = normalizeRut(
+          db.facturas_compras.find((f) => f.id === params.facturaId)?.rut_proveedor || ""
+        );
+        const related = db.cheques_compras.filter((c) => {
+          const lid = extractLoteId(c);
+          if (lid && loteIds.has(lid)) return true;
+          if (folios.has(String(c.numero_cheque || "").trim())) {
+            const fac = db.facturas_compras.find((f) => f.id === c.factura_id);
+            return !seedRut || !fac || normalizeRut(fac.rut_proveedor) === seedRut;
+          }
+          return false;
+        });
+        for (const rc of related) {
+          chequesAEliminarIds.add(rc.id);
+          affectedFacturaIds.add(rc.factura_id);
+        }
+        db.cheques_compras = db.cheques_compras.filter(
+          (c) => !chequesAEliminarIds.has(c.id)
+        );
+      } else if (params.chequeId) {
+        db.cheques_compras = db.cheques_compras.filter(
+          (c) => c.id !== params.chequeId
+        );
+      } else {
+        db.cheques_compras = db.cheques_compras.filter(
+          (c) => c.factura_id !== params.facturaId
+        );
       }
     }
 
-    // Sincronizar fallback local
-    const fIdx = db.facturas_compras.findIndex((f) => f.id === params.facturaId);
-    if (fIdx !== -1) {
-      const remLocal = db.cheques_compras.filter(
-        (c) => c.factura_id === params.facturaId
-      );
-      const totalNeteadoLocal = (db.neteos_compras || [])
-        .filter((n) => n.factura_id === params.facturaId)
-        .reduce((s, n) => s + Number(n.monto_neteado || 0), 0);
-      const montoTotalSinCheques = Math.max(
-        0,
-        Number(db.facturas_compras[fIdx].monto_total || 0) - totalNeteadoLocal
-      );
-      if (remLocal.length > 0) {
-        db.facturas_compras[fIdx].estado = "CHEQUE";
-        db.facturas_compras[fIdx].numero_cheque = remLocal
-          .map((c) => c.numero_cheque)
-          .join(", ");
-        db.facturas_compras[fIdx].banco_emisor = remLocal[0].banco_emisor;
-        db.facturas_compras[fIdx].fecha_vencimiento_cheque =
-          remLocal[0].fecha_vencimiento;
-        db.facturas_compras[fIdx].fecha_vencimiento =
-          remLocal[0].fecha_vencimiento;
-      } else {
-        db.facturas_compras[fIdx].estado = "DEUDA_PROVEEDOR";
-        db.facturas_compras[fIdx].modalidad = "DEUDA_PROVEEDOR";
-        db.facturas_compras[fIdx].modalidad_pago = "DEUDA_PROVEEDOR";
-        db.facturas_compras[fIdx].numero_cheque = null;
-        db.facturas_compras[fIdx].banco_emisor = null;
-        db.facturas_compras[fIdx].fecha_vencimiento_cheque = null;
+    // Sincronizar fallback local para todas las facturas afectadas
+    for (const fid of Array.from(affectedFacturaIds)) {
+      const fIdx = db.facturas_compras.findIndex((f) => f.id === fid);
+      if (fIdx !== -1) {
+        const remLocal = db.cheques_compras.filter((c) => c.factura_id === fid);
+        const totalNeteadoLocal = (db.neteos_compras || [])
+          .filter((n) => n.factura_id === fid)
+          .reduce((s, n) => s + Number(n.monto_neteado || 0), 0);
+        const montoTotalSinCheques = Math.max(
+          0,
+          Number(db.facturas_compras[fIdx].monto_total || 0) - totalNeteadoLocal
+        );
+        if (remLocal.length > 0) {
+          db.facturas_compras[fIdx].estado = "CHEQUE";
+          db.facturas_compras[fIdx].numero_cheque = remLocal
+            .map((c) => c.numero_cheque)
+            .join(", ");
+          db.facturas_compras[fIdx].banco_emisor = remLocal[0].banco_emisor;
+          db.facturas_compras[fIdx].fecha_vencimiento_cheque =
+            remLocal[0].fecha_vencimiento;
+          db.facturas_compras[fIdx].fecha_vencimiento =
+            remLocal[0].fecha_vencimiento;
+        } else {
+          db.facturas_compras[fIdx].estado = "DEUDA_PROVEEDOR";
+          db.facturas_compras[fIdx].modalidad = "DEUDA_PROVEEDOR";
+          db.facturas_compras[fIdx].modalidad_pago = "DEUDA_PROVEEDOR";
+          db.facturas_compras[fIdx].numero_cheque = null;
+          db.facturas_compras[fIdx].banco_emisor = null;
+          db.facturas_compras[fIdx].fecha_vencimiento_cheque = null;
+        }
+        db.facturas_compras[fIdx].monto_saldo = montoTotalSinCheques;
+        (db.facturas_compras[fIdx] as unknown as Record<string, unknown>).saldo_pendiente =
+          montoTotalSinCheques;
+        db.facturas_compras[fIdx].deuda_proveedor = montoTotalSinCheques;
+        db.facturas_compras[fIdx].updated_at = nowIso;
       }
-      db.facturas_compras[fIdx].monto_saldo = montoTotalSinCheques;
-      db.facturas_compras[fIdx].updated_at = nowIso;
     }
 
     writeLocalDb(db);
@@ -2002,7 +2593,7 @@ export async function reversarChequeCompraAction(params: {
     revalidatePath("/compras-tensacon/compromisos");
     revalidatePath("/compras-tensacon/deuda-proveedores");
     revalidatePath("/compras-tensacon/historico-pagos");
-    return { success: true };
+    return { success: true, facturasRestauradas: affectedFacturaIds.size };
   } catch (err: unknown) {
     return {
       success: false,

@@ -55,6 +55,7 @@ interface CambiarEstadoCompraModalProps {
   colaboradores?: MantenedorColaborador[];
   catalogoOn?: MantenedorON[];
   todasLasFacturas?: FacturaCompra[];
+  onOpenCanjeLote?: (factura: FacturaCompra) => void;
 }
 
 interface ChequeCuotaRow {
@@ -92,6 +93,7 @@ export function CambiarEstadoCompraModal({
   colaboradores = [],
   catalogoOn = [],
   todasLasFacturas = [],
+  onOpenCanjeLote,
 }: CambiarEstadoCompraModalProps) {
   const [isPending, startTransition] = useTransition();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -828,14 +830,39 @@ export function CambiarEstadoCompraModal({
             <div className="rounded-lg border border-amber-200 bg-amber-50/40 p-4 space-y-4">
               {/* Selector de Modo Cheque */}
               <div>
-                <div className="flex items-center justify-between mb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                   <span className="text-xs font-bold text-amber-950 uppercase tracking-wider flex items-center gap-1.5">
                     <Banknote className="h-4 w-4 text-amber-600" />
                     Modalidad de Emisión de Cheque
                   </span>
-                  <span className="text-[11px] text-amber-700 font-medium">
-                    Saldo a Cubrir: <strong className="font-mono">{formatCLP(saldoActualFactura)}</strong>
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {onOpenCanjeLote &&
+                      factura &&
+                      todasLasFacturas.some(
+                        (f) =>
+                          f.id !== factura.id &&
+                          f.tipo_doc !== 61 &&
+                          normalizeRut(f.rut_proveedor) ===
+                            normalizeRut(factura.rut_proveedor) &&
+                          f.estado === "DEUDA_PROVEEDOR" &&
+                          Number(f.monto_saldo ?? f.monto_total ?? 0) > 0
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenCanjeLote(factura);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100 transition-colors shadow-2xs"
+                        >
+                          <Plus className="h-3 w-3" />
+                          + Incluir otras facturas pendientes de este proveedor
+                        </button>
+                      )}
+                    <span className="text-[11px] text-amber-700 font-medium">
+                      Saldo a Cubrir: <strong className="font-mono">{formatCLP(saldoActualFactura)}</strong>
+                    </span>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2 bg-amber-100/60 p-1 rounded-lg">

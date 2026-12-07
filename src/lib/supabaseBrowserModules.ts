@@ -245,9 +245,16 @@ export async function fetchHistoricoPagosComprasBrowser(): Promise<{
 export async function fetchCompromisosComprasBrowser(): Promise<CompromisosComprasResponse | null> {
   if (!(await hasBrowserAuthSession())) return null;
 
-  const [viewRows, supaCuotas, supaComps] = await Promise.all([
+  const [viewRows, supaCheques, supaFacturas, supaCuotas, supaComps] = await Promise.all([
     fetchAllAuthenticated<Record<string, unknown>>("vista_compromisos_compras", {
       select: "*",
+    }),
+    fetchAllAuthenticated<Record<string, unknown>>("cheques_compras", {
+      select: "id, factura_id, numero_cheque, fecha_vencimiento, monto_cheque, estado",
+      filters: (q) => q.eq("estado", "EMITIDO"),
+    }),
+    fetchAllAuthenticated<Record<string, unknown>>("facturas_compras", {
+      select: "id, folio, rut_proveedor",
     }),
     fetchAllAuthenticated<Record<string, unknown>>("litigios_cuotas_comparendo", {
       select: "*",
@@ -258,7 +265,26 @@ export async function fetchCompromisosComprasBrowser(): Promise<CompromisosCompr
     }),
   ]);
 
-  const rawCompromisos: CompromisoCompra[] = viewRows.map((r) => ({
+  const facFolioById = new Map<string, { folio: number; rut: string }>();
+  for (const f of supaFacturas) {
+    facFolioById.set(String(f.id), {
+      folio: Number(f.folio || 0),
+      rut: String(f.rut_proveedor || "").replace(/\./g, "").toUpperCase(),
+    });
+  }
+
+  const foliosByChequeKey = new Map<string, Set<string>>();
+  for (const ch of supaCheques) {
+    const fInfo = facFolioById.get(String(ch.factura_id || ""));
+    if (!fInfo || !fInfo.folio) continue;
+    const nro = String(ch.numero_cheque || "").trim().toUpperCase();
+    const fecha = toDateOnlyString(String(ch.fecha_vencimiento || ""));
+    const k = `${fInfo.rut}|${nro}|${fecha}`;
+    if (!foliosByChequeKey.has(k)) foliosByChequeKey.set(k, new Set());
+    foliosByChequeKey.get(k)!.add(`#${fInfo.folio}`);
+  }
+
+  const rawCompromisosList: CompromisoCompra[] = viewRows.map((r) => ({
     id: String(r.id),
     modalidad: String(r.modalidad || "").trim().toUpperCase() as ModalidadCompromiso,
     rut_proveedor: String(r.rut_proveedor || ""),
@@ -268,6 +294,43 @@ export async function fetchCompromisosComprasBrowser(): Promise<CompromisosCompr
     monto: Number(r.monto || 0),
     created_at: String(r.created_at || ""),
   }));
+
+  // Consolidar tramos de un mismo cheque físico (multi-factura) por (RUT, N° Cheque, Fecha)
+  const chequeGroupMap = new Map<string, CompromisoCompra & { _nro: string; _facs: Set<string> }>();
+  const rawCompromisos: CompromisoCompra[] = [];
+
+  for (const item of rawCompromisosList) {
+    if (item.modalidad !== "CHEQUE") {
+      rawCompromisos.push(item);
+      continue;
+    }
+    const refClean = item.referencia_doc.trim();
+    const nroMatch = refClean.match(/^(?:Cheque\s*#?)?([^\s\[]+)/i);
+    const nro = nroMatch ? nroMatch[1] : refClean;
+    const rutNorm = item.rut_proveedor.replace(/\./g, "").toUpperCase();
+    const key = `${rutNorm}|${nro.toUpperCase()}|${item.fecha_vencimiento}`;
+
+    const existing = chequeGroupMap.get(key);
+    if (existing) {
+      existing.monto += Number(item.monto || 0);
+    } else {
+      const facs = new Set<string>(foliosByChequeKey.get(key) || []);
+      chequeGroupMap.set(key, { ...item, _nro: nro, _facs: facs });
+    }
+  }
+
+  for (const { _nro, _facs, ...rest } of chequeGroupMap.values()) {
+    const facArr = Array.from(_facs).sort();
+    rawCompromisos.push({
+      ...rest,
+      referencia_doc:
+        facArr.length > 0
+          ? `Cheque #${_nro} [FAC ${facArr.join(", ")}]`
+          : rest.referencia_doc.startsWith("Cheque")
+          ? rest.referencia_doc
+          : `Cheque #${_nro}`,
+    });
+  }
 
   const compMap = new Map<string, { nombre_trabajador: string; rut_trabajador?: string | null }>();
   for (const comp of supaComps) {

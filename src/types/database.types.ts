@@ -66,6 +66,7 @@ export type EstadoChequeCompra = "EMITIDO" | "COBRADO" | "PROTESTADO" | "ANULADO
 export interface ChequeCompra {
   id: string;
   factura_id: string;
+  canje_lote_id?: string | null;
   numero_cheque: string;
   banco_emisor: string;
   fecha_vencimiento: string; // YYYY-MM-DD

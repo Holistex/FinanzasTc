@@ -845,7 +845,9 @@ export async function getCompromisosComprasAction(params?: {
         modalidad: "CHEQUE",
         rut_proveedor: fac?.rut_proveedor || "99.510.510-1",
         razon_social: fac?.razon_social || "PROVEEDOR CON CHEQUE",
-        referencia_doc: `Cheque #${c.numero_cheque}`,
+        referencia_doc: fac?.folio
+          ? `Cheque #${c.numero_cheque} [FAC #${fac.folio}]`
+          : `Cheque #${c.numero_cheque}`,
         fecha_vencimiento: toDateOnlyString(c.fecha_vencimiento),
         monto: Number(c.monto_cheque),
         created_at: c.created_at,
@@ -1102,6 +1104,62 @@ export async function getCompromisosComprasAction(params?: {
       });
     }
   }
+
+  // Consolidar tramos de un mismo cheque físico (canje multi-factura) por (RUT, N° Cheque, Fecha)
+  const consolidatedMap = new Map<string, CompromisoCompra & { _facTags: Set<string>; _nro: string }>();
+  const nonGrouped: CompromisoCompra[] = [];
+
+  for (const item of rawCompromisos) {
+    const isChequeFactura =
+      item.modalidad === "CHEQUE" &&
+      !item.id.startsWith("comp-cuota-") &&
+      !item.referencia_doc.startsWith("Cuota ");
+    if (!isChequeFactura) {
+      nonGrouped.push(item);
+      continue;
+    }
+
+    const refClean = item.referencia_doc.trim();
+    const nroMatch = refClean.match(/^(?:Cheque\s*#?)?([^\s\[]+)/i);
+    const nro = nroMatch ? nroMatch[1] : refClean;
+    const rutNorm = item.rut_proveedor.replace(/\./g, "").trim().toUpperCase();
+    const key = `${rutNorm}|${nro.toUpperCase()}|${item.fecha_vencimiento}`;
+
+    const facMatches = Array.from(refClean.matchAll(/#\d+/g)).map((m) => m[0]);
+    const existing = consolidatedMap.get(key);
+    if (existing) {
+      existing.monto += Number(item.monto || 0);
+      for (const ft of facMatches) {
+        if (ft !== `#${nro}`) existing._facTags.add(ft);
+      }
+    } else {
+      const _facTags = new Set<string>();
+      for (const ft of facMatches) {
+        if (ft !== `#${nro}`) _facTags.add(ft);
+      }
+      consolidatedMap.set(key, {
+        ...item,
+        _nro: nro,
+        _facTags,
+      });
+    }
+  }
+
+  rawCompromisos = [
+    ...nonGrouped,
+    ...Array.from(consolidatedMap.values()).map(({ _facTags, _nro, ...rest }) => {
+      const facList = Array.from(_facTags).sort();
+      return {
+        ...rest,
+        referencia_doc:
+          facList.length > 0
+            ? `Cheque #${_nro} [FAC ${facList.join(", ")}]`
+            : rest.referencia_doc.startsWith("Cheque")
+            ? rest.referencia_doc
+            : `Cheque #${_nro}`,
+      };
+    }),
+  ];
 
   // 3. Enriquecer con cálculo de días faltantes y color de alerta basado en fecha pura
   const enrichedCompromisos: CompromisoCompra[] = rawCompromisos.map((c) => {

@@ -76,6 +76,7 @@ import {
   formatDateCL,
   formatRutDisplay,
   getTipoDocLabel,
+  normalizeRut,
 } from "@/lib/utils";
 import dynamic from "next/dynamic";
 import { TensaconUserSession } from "@/lib/auth/session";
@@ -96,6 +97,10 @@ const RegistrarPagoCompraModal = dynamic(
 );
 const ProrrogarChequeModal = dynamic(
   () => import("./prorrogar-cheque-modal").then((m) => m.ProrrogarChequeModal),
+  { ssr: false }
+);
+const CanjeChequesLoteModal = dynamic(
+  () => import("./canje-cheques-lote-modal").then((m) => m.CanjeChequesLoteModal),
   { ssr: false }
 );
 
@@ -438,6 +443,14 @@ export function FacturasComprasTable({
   const [tipoDocFilter, setTipoDocFilter] = useState<"TODOS" | "33" | "61">("TODOS");
   const [periodoLibroFilter, setPeriodoLibroFilter] = useState<string>("TODOS");
   const [sortVencimiento, setSortVencimiento] = useState<SortVencimientoOrder>("none");
+  const [selectedFacturaIds, setSelectedFacturaIds] = useState<Set<string>>(new Set());
+  const [canjeLoteFacturas, setCanjeLoteFacturas] = useState<FacturaCompra[] | null>(null);
+
+  useEffect(() => {
+    if (activeTab !== "CARTERA") {
+      setSelectedFacturaIds(new Set());
+    }
+  }, [activeTab]);
 
   const toggleSortVencimiento = () => {
     setSortVencimiento((prev) =>
@@ -556,20 +569,38 @@ export function FacturasComprasTable({
 
   const handleReversarCheque = async (factura: FacturaCompra) => {
     if (!isAdmin) return;
+    const chequesFac = factura.cheques || [];
+    const tieneLote =
+      chequesFac.some(
+        (c) =>
+          Boolean(c.canje_lote_id) ||
+          String(c.observacion || "").includes("[LOTE:")
+      ) ||
+      chequesFac.some((c) => {
+        const info = folioChequesTotals.get(String(c.numero_cheque || "").trim().toUpperCase());
+        return Boolean(info && info.facturasIds.size > 1);
+      });
+
     const foliosLabel =
-      factura.cheques && factura.cheques.length > 0
-        ? factura.cheques.map((c) => `#${c.numero_cheque}`).join(", ")
+      chequesFac.length > 0
+        ? chequesFac.map((c) => `#${c.numero_cheque}`).join(", ")
         : factura.numero_cheque
         ? `#${factura.numero_cheque}`
         : "emitido";
+
     const confirmed = window.confirm(
-      `¿Confirmas REVERSAR el cheque ${foliosLabel} de la factura Folio #${factura.folio} (${factura.razon_social})?\n\nEsta acción eliminará el cheque de Cheques emitidos y devolverá la factura a Facturas Pendientes / Cartera.`
+      tieneLote
+        ? `Los cheques ${foliosLabel} forman parte de un CANJE AGRUPADO multi-factura.\n\n¿Confirmas REVERSAR todo el Canje Agrupado? Se eliminarán los cheques del lote y se restaurarán TODAS las facturas vinculadas a Facturas Pendientes / Cartera.`
+        : `¿Confirmas REVERSAR el cheque ${foliosLabel} de la factura Folio #${factura.folio} (${factura.razon_social})?\n\nEsta acción eliminará el cheque de Cheques emitidos y devolverá la factura a Facturas Pendientes / Cartera.`
     );
     if (!confirmed) return;
 
     setReversingFacturaId(factura.id);
     try {
-      const res = await reversarChequeCompraAction({ facturaId: factura.id });
+      const res = await reversarChequeCompraAction({
+        facturaId: factura.id,
+        reversarLote: tieneLote,
+      });
       if (!res.success) {
         window.alert(res.error || "No se pudo reversar el cheque.");
         return;
@@ -1234,6 +1265,28 @@ export function FacturasComprasTable({
             <table className="min-w-[850px] lg:min-w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                  {activeTab === "CARTERA" && (
+                    <th className="py-3 pl-4 pr-2 w-10 text-center">
+                      <input
+                        type="checkbox"
+                        aria-label="Seleccionar todas las facturas visibles"
+                        checked={
+                          filteredCurrentTab.length > 0 &&
+                          filteredCurrentTab.every((f) => selectedFacturaIds.has(f.id))
+                        }
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setSelectedFacturaIds(
+                              new Set(filteredCurrentTab.map((f) => f.id))
+                            );
+                          } else {
+                            setSelectedFacturaIds(new Set());
+                          }
+                        }}
+                        className="h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500 cursor-pointer"
+                      />
+                    </th>
+                  )}
                   <th className="py-3 px-4">TIPO DTE</th>
                   <th className="py-3 px-4">FOLIO</th>
                   <th className="py-3 px-3 text-center">COND.</th>
@@ -1272,7 +1325,10 @@ export function FacturasComprasTable({
               <tbody className="divide-y divide-slate-100">
                 {filteredCurrentTab.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-12 text-center text-slate-400">
+                    <td
+                      colSpan={activeTab === "CARTERA" ? 9 : 8}
+                      className="py-12 text-center text-slate-400"
+                    >
                       <FileText className="mx-auto h-8 w-8 text-slate-300 mb-2" />
                       <p className="font-medium text-slate-600">
                         {search.trim()
@@ -1316,7 +1372,33 @@ export function FacturasComprasTable({
                       : null;
 
                     return (
-                      <tr key={factura.id} className="hover:bg-slate-50/80 transition-colors group">
+                      <tr
+                        key={factura.id}
+                        className={cn(
+                          "hover:bg-slate-50/80 transition-colors group",
+                          activeTab === "CARTERA" &&
+                            selectedFacturaIds.has(factura.id) &&
+                            "bg-amber-50/50"
+                        )}
+                      >
+                        {activeTab === "CARTERA" && (
+                          <td className="py-3 pl-4 pr-2 text-center">
+                            <input
+                              type="checkbox"
+                              aria-label={`Seleccionar factura #${factura.folio}`}
+                              checked={selectedFacturaIds.has(factura.id)}
+                              onChange={(e) => {
+                                setSelectedFacturaIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (e.target.checked) next.add(factura.id);
+                                  else next.delete(factura.id);
+                                  return next;
+                                });
+                              }}
+                              className="h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500 cursor-pointer"
+                            />
+                          </td>
+                        )}
                         {/* 1. Tipo DTE */}
                         <td className="py-3 px-4 whitespace-nowrap">
                           <span className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">
@@ -2017,7 +2099,68 @@ export function FacturasComprasTable({
         colaboradores={colaboradores}
         catalogoOn={catalogoOn}
         todasLasFacturas={data}
+        onOpenCanjeLote={(fac) => setCanjeLoteFacturas([fac])}
       />
+
+      {/* Modal de Canje Agrupado Multi-Factura -> Multi-Cheque */}
+      <CanjeChequesLoteModal
+        isOpen={Boolean(canjeLoteFacturas && canjeLoteFacturas.length > 0)}
+        onClose={() => setCanjeLoteFacturas(null)}
+        onSuccess={() => {
+          setSelectedFacturaIds(new Set());
+          handleRefresh();
+        }}
+        facturasIniciales={canjeLoteFacturas || []}
+        allPendingFacturas={facturasCartera}
+        getSaldoPendiente={getSaldoPendienteFactura}
+      />
+
+      {/* Barra Flotante de Acción Masiva para Canje Agrupado en Cartera */}
+      {activeTab === "CARTERA" && selectedFacturaIds.size > 0 && (() => {
+        const selectedList = facturasCartera.filter((f) => selectedFacturaIds.has(f.id));
+        if (selectedList.length === 0) return null;
+        const sumaSaldos = selectedList.reduce(
+          (s, f) => s + getSaldoPendienteFactura(f),
+          0
+        );
+        const rutsSet = new Set(selectedList.map((f) => normalizeRut(f.rut_proveedor)));
+        const distintoProveedor = rutsSet.size > 1;
+        return (
+          <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[94vw] max-w-3xl rounded-2xl border border-slate-800 bg-slate-900 text-white px-4 py-3 shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="text-xs font-bold">
+                {selectedList.length} factura{selectedList.length === 1 ? "" : "s"} seleccionada{selectedList.length === 1 ? "" : "s"} — Capital Total:{" "}
+                <span className="font-mono text-amber-300">
+                  $ {sumaSaldos.toLocaleString("es-CL")}
+                </span>
+              </div>
+              {distintoProveedor && (
+                <div className="text-[11px] text-amber-300 font-medium">
+                  Selecciona facturas de un mismo proveedor para documentar en lote
+                </div>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setSelectedFacturaIds(new Set())}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 transition-colors"
+              >
+                Limpiar selección
+              </button>
+              <button
+                type="button"
+                disabled={distintoProveedor}
+                onClick={() => setCanjeLoteFacturas(selectedList)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 px-3.5 py-1.5 text-xs font-bold text-slate-950 shadow-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <CreditCard className="h-3.5 w-3.5" />
+                Documentar con Cheques ({selectedList.length})
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Modal para Registrar Pago Directo */}
       <RegistrarPagoCompraModal
