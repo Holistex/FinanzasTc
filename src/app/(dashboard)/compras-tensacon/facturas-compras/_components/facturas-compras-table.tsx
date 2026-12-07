@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useTransition, useMemo, useEffect } from "react";
+import React, { useState, useTransition, useMemo, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import {
   TablePagination,
   GLOBAL_PAGE_SIZE,
@@ -495,31 +496,21 @@ export function FacturasComprasTable({
   // Modales
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [selectedFacturaForState, setSelectedFacturaForState] = useState<FacturaCompra | null>(null);
+  const router = useRouter();
   const [selectedFacturaForPago, setSelectedFacturaForPago] = useState<FacturaCompra | null>(null);
   const [selectedFacturaForProrroga, setSelectedFacturaForProrroga] = useState<FacturaCompra | null>(null);
+  const [canjeSuccessToast, setCanjeSuccessToast] = useState<string | null>(null);
 
-  // Recargar datos
-  const handleRefresh = () => {
+  useEffect(() => {
+    if (!canjeSuccessToast) return;
+    const t = setTimeout(() => setCanjeSuccessToast(null), 4500);
+    return () => clearTimeout(t);
+  }, [canjeSuccessToast]);
+
+  // Recargar datos (priorizando cliente Supabase autenticado en producción)
+  const handleRefresh = useCallback(() => {
     startTransition(async () => {
-      const response = await getFacturasComprasAction();
-      if (response.data.length > 0) {
-        setData(response.data);
-        setKpis(response.kpis);
-        setNeteos(response.neteos || []);
-        setFacNcCount(response.facNcCount || 0);
-        if (response.factoringProveedores?.length > 0) {
-          setFactoringProveedores(response.factoringProveedores);
-        }
-        if (response.empresasConfirming?.length > 0) {
-          setEmpresasConfirming(response.empresasConfirming);
-        }
-        if (response.colaboradores?.length > 0) {
-          setColaboradores(response.colaboradores);
-        }
-        if (response.catalogoOn?.length > 0) {
-          setCatalogoOn(response.catalogoOn);
-        }
-      } else {
+      try {
         const browserRes = await fetchFacturasComprasBrowser();
         if (browserRes) {
           setData(browserRes.data);
@@ -538,10 +529,33 @@ export function FacturasComprasTable({
           if (browserRes.catalogoOn.length > 0) {
             setCatalogoOn(browserRes.catalogoOn);
           }
+          return;
+        }
+      } catch {
+        // Fallback a Server Action
+      }
+
+      const response = await getFacturasComprasAction();
+      if (response.data.length > 0) {
+        setData(response.data);
+        setKpis(response.kpis);
+        setNeteos(response.neteos || []);
+        setFacNcCount(response.facNcCount || 0);
+        if (response.factoringProveedores?.length > 0) {
+          setFactoringProveedores(response.factoringProveedores);
+        }
+        if (response.empresasConfirming?.length > 0) {
+          setEmpresasConfirming(response.empresasConfirming);
+        }
+        if (response.colaboradores?.length > 0) {
+          setColaboradores(response.colaboradores);
+        }
+        if (response.catalogoOn?.length > 0) {
+          setCatalogoOn(response.catalogoOn);
         }
       }
     });
-  };
+  }, []);
 
   // Consolidado por folio de cheque (soporte de reutilización de folio en múltiples facturas)
   const folioChequesTotals = useMemo(() => {
@@ -2106,14 +2120,98 @@ export function FacturasComprasTable({
       <CanjeChequesLoteModal
         isOpen={Boolean(canjeLoteFacturas && canjeLoteFacturas.length > 0)}
         onClose={() => setCanjeLoteFacturas(null)}
-        onSuccess={() => {
+        onSuccess={(result) => {
+          if (result && result.facturasActualizadas.length > 0) {
+            const updMap = new Map(
+              result.facturasActualizadas.map((u) => [u.facturaId, u])
+            );
+            setData((prev) =>
+              prev.map((fac) => {
+                const upd = updMap.get(fac.id);
+                if (!upd) return fac;
+                const tramosFac = result.tramos.filter(
+                  (t) => t.factura_id === fac.id
+                );
+                const chequesMerged = [...(fac.cheques || []), ...tramosFac];
+                const totalChequesEmitidos = chequesMerged.reduce(
+                  (s, c) => s + Number(c.monto_cheque || 0),
+                  0
+                );
+                if (upd.cubiertaTotal) {
+                  return {
+                    ...fac,
+                    estado: "CHEQUE",
+                    modalidad: "CHEQUE",
+                    modalidad_pago: "CHEQUE",
+                    numero_cheque: upd.numeroCheque,
+                    banco_emisor: upd.bancoEmisor,
+                    fecha_vencimiento_cheque: upd.fechaVencimientoCheque,
+                    fecha_vencimiento: upd.fechaVencimientoCheque,
+                    cheques: chequesMerged,
+                    total_cheques_emitidos: totalChequesEmitidos,
+                  };
+                }
+                return {
+                  ...fac,
+                  monto_saldo: upd.saldoRemanente,
+                  saldo_pendiente: upd.saldoRemanente,
+                  deuda_proveedor: upd.saldoRemanente,
+                  cheques: chequesMerged,
+                  total_cheques_emitidos: totalChequesEmitidos,
+                };
+              })
+            );
+            const cubiertas = result.facturasActualizadas.filter(
+              (u) => u.cubiertaTotal
+            ).length;
+            const totalChequesMonto = result.tramos.reduce(
+              (s, t) => s + Number(t.monto_cheque || 0),
+              0
+            );
+            if (cubiertas > 0) {
+              setKpis((prev) => ({
+                ...prev,
+                totalDeudaProveedor: Math.max(
+                  0,
+                  prev.totalDeudaProveedor - totalChequesMonto
+                ),
+                cantidadDeudaProveedor: Math.max(
+                  0,
+                  prev.cantidadDeudaProveedor - cubiertas
+                ),
+                totalCheque: prev.totalCheque + totalChequesMonto,
+                cantidadCheque: prev.cantidadCheque + cubiertas,
+              }));
+            }
+          }
           setSelectedFacturaIds(new Set());
+          setCanjeLoteFacturas(null);
+          setCanjeSuccessToast("Canje agrupado registrado exitosamente");
           handleRefresh();
+          router.refresh();
         }}
         facturasIniciales={canjeLoteFacturas || []}
         allPendingFacturas={facturasCartera}
         getSaldoPendiente={getSaldoPendienteFactura}
       />
+
+      {/* Toast flotante de confirmación */}
+      {canjeSuccessToast && (
+        <div
+          role="status"
+          className="fixed right-4 top-4 z-50 flex items-center gap-2.5 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-900 shadow-xl"
+        >
+          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+          <span>{canjeSuccessToast}</span>
+          <button
+            type="button"
+            onClick={() => setCanjeSuccessToast(null)}
+            className="ml-1 rounded p-0.5 text-emerald-700 hover:bg-emerald-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Barra Flotante de Acción Masiva para Canje Agrupado en Cartera */}
       {activeTab === "CARTERA" && selectedFacturaIds.size > 0 && (() => {

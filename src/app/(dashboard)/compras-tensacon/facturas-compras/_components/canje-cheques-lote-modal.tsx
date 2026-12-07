@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Banknote,
@@ -13,9 +13,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { FacturaCompra, MantenedorBanco } from "@/types/database.types";
+import { ChequeCompra, FacturaCompra, MantenedorBanco } from "@/types/database.types";
 import { emitirCanjeChequesLoteAction } from "@/actions/facturas-compras.actions";
-import { fetchAllAuthenticated } from "@/lib/fetchAllAuthenticated";
+import { fetchAllAuthenticated, waitForAuthenticatedSession } from "@/lib/fetchAllAuthenticated";
+import { supabaseBrowser } from "@/lib/supabaseBrowser";
 import { formatCLP, formatDateCL, formatRutDisplay, normalizeRut } from "@/lib/utils";
 
 interface ChequeLoteRow {
@@ -30,10 +31,23 @@ interface ChequeLoteRow {
 
 type FrecuenciaCuotas = "SEMANAL" | "QUINCENAL" | "MENSUAL";
 
+export interface CanjeLoteSuccessResult {
+  canjeLoteId: string;
+  tramos: ChequeCompra[];
+  facturasActualizadas: Array<{
+    facturaId: string;
+    cubiertaTotal: boolean;
+    saldoRemanente: number;
+    numeroCheque: string;
+    bancoEmisor: string;
+    fechaVencimientoCheque: string;
+  }>;
+}
+
 interface CanjeChequesLoteModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: () => void;
+  onSuccess: (result?: CanjeLoteSuccessResult) => void;
   facturasIniciales: FacturaCompra[];
   allPendingFacturas: FacturaCompra[];
   getSaldoPendiente: (f: FacturaCompra) => number;
@@ -142,7 +156,7 @@ export function CanjeChequesLoteModal({
   getSaldoPendiente,
   bancosDisponibles,
 }: CanjeChequesLoteModalProps) {
-  const [isPending, startTransition] = useTransition();
+  const [isPending, setIsPending] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -549,7 +563,7 @@ export function CanjeChequesLoteModal({
     totalChequesGirados > 0 &&
     !missingFieldMessage;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
 
@@ -574,7 +588,263 @@ export function CanjeChequesLoteModal({
       return;
     }
 
-    startTransition(async () => {
+    setIsPending(true);
+    try {
+      const session = await waitForAuthenticatedSession();
+
+      // Si hay sesión JWT activa en el navegador, persistir directamente con supabaseBrowser
+      // para evitar cortes de safeSupabaseFetch / ENOTFOUND en SSR de Vercel
+      if (session?.access_token) {
+        const canjeLoteId = crypto.randomUUID();
+        const nowIso = new Date().toISOString();
+
+        const facturasPrep = [...facturasSeleccionadas]
+          .map((fac) => {
+            const saldo = Math.max(0, Math.round(getSaldoPendiente(fac)));
+            return {
+              fac,
+              saldoFactura: saldo,
+              saldoRemanente: saldo,
+              capitalCubierto: 0,
+              foliosCheques: new Set<string>(),
+              bancosCheques: new Set<string>(),
+              fechasCheques: [] as string[],
+            };
+          })
+          .filter((item) => item.saldoFactura > 0)
+          .sort((a, b) => {
+            const vA = String(a.fac.fecha_vencimiento || a.fac.fecha_docto || "");
+            const vB = String(b.fac.fecha_vencimiento || b.fac.fecha_docto || "");
+            const cmpV = vA.localeCompare(vB);
+            if (cmpV !== 0) return cmpV;
+            return Number(a.fac.folio) - Number(b.fac.folio);
+          });
+
+        const chequesOrdenados = [...cheques].sort((a, b) =>
+          a.fechaVencimiento.localeCompare(b.fechaVencimiento)
+        );
+
+        const totalChk = chequesOrdenados.reduce(
+          (s, c) => s + Math.round(Number(c.montoCheque || 0)),
+          0
+        );
+        const intGlobal = Math.max(0, Math.round(Number(interesTotal || 0)));
+
+        let intAcum = 0;
+        const chequesPrep = chequesOrdenados.map((c, idx) => {
+          const montoTotal = Math.round(Number(c.montoCheque || 0));
+          const intChk =
+            idx === chequesOrdenados.length - 1
+              ? Math.max(0, intGlobal - intAcum)
+              : Math.min(
+                  montoTotal,
+                  Math.round(intGlobal * (montoTotal / (totalChk || 1)))
+                );
+          intAcum += intChk;
+          return {
+            numeroCheque: c.numeroCheque.trim(),
+            bancoEmisor: c.bancoEmisor.trim(),
+            fechaVencimiento: c.fechaVencimiento,
+            montoTotal,
+            interesCheque: intChk,
+            capitalCheque: Math.max(0, montoTotal - intChk),
+          };
+        });
+
+        const tramos: ChequeCompra[] = [];
+        let fi = 0;
+        let ci = 0;
+        let facSalRem = facturasPrep[0]?.saldoRemanente ?? 0;
+        let chkCapRem = chequesPrep[0]?.capitalCheque ?? 0;
+        let chkIntRem = chequesPrep[0]?.interesCheque ?? 0;
+
+        while (fi < facturasPrep.length && ci < chequesPrep.length) {
+          if (facSalRem <= 0) {
+            fi++;
+            if (fi < facturasPrep.length) facSalRem = facturasPrep[fi].saldoRemanente;
+            continue;
+          }
+          if (chkCapRem <= 0 && chkIntRem <= 0) {
+            ci++;
+            if (ci < chequesPrep.length) {
+              chkCapRem = chequesPrep[ci].capitalCheque;
+              chkIntRem = chequesPrep[ci].interesCheque;
+            }
+            continue;
+          }
+
+          const fTarget = facturasPrep[fi];
+          const cSource = chequesPrep[ci];
+          const capTramo = Math.min(chkCapRem, facSalRem);
+          const esUltimoTramoCheque = chkCapRem - capTramo <= 0;
+          const intTramo = esUltimoTramoCheque
+            ? chkIntRem
+            : cSource.capitalCheque > 0
+            ? Math.min(
+                chkIntRem,
+                Math.round(cSource.interesCheque * (capTramo / cSource.capitalCheque))
+              )
+            : 0;
+          const montoTramo = capTramo + intTramo;
+
+          tramos.push({
+            id: crypto.randomUUID(),
+            factura_id: String(fTarget.fac.id),
+            canje_lote_id: String(canjeLoteId),
+            numero_cheque: cSource.numeroCheque,
+            banco_emisor: cSource.bancoEmisor,
+            fecha_vencimiento: cSource.fechaVencimiento,
+            monto_capital: Math.round(capTramo),
+            monto_interes: Math.round(intTramo),
+            monto_cheque: Math.round(montoTramo),
+            estado: "EMITIDO",
+            observacion: `[LOTE:${canjeLoteId}]`,
+            created_at: nowIso,
+          });
+
+          chkCapRem -= capTramo;
+          chkIntRem -= intTramo;
+          facSalRem -= capTramo;
+          fTarget.saldoRemanente = facSalRem;
+          fTarget.capitalCubierto += capTramo;
+          fTarget.foliosCheques.add(cSource.numeroCheque);
+          fTarget.bancosCheques.add(cSource.bancoEmisor);
+          fTarget.fechasCheques.push(cSource.fechaVencimiento);
+        }
+
+        // Insertar tramos en cheques_compras (con fallback si alguna columna opcional no existe aún)
+        const insertFull = tramos.map((t) => ({
+          id: t.id,
+          canje_lote_id: String(canjeLoteId),
+          factura_id: String(t.factura_id),
+          numero_cheque: t.numero_cheque,
+          banco: t.banco_emisor,
+          banco_emisor: t.banco_emisor,
+          fecha_vencimiento: t.fecha_vencimiento,
+          monto_capital: Math.round(Number(t.monto_capital ?? 0)),
+          monto_interes: Math.round(Number(t.monto_interes ?? 0)),
+          monto_cheque: Math.round(Number(t.monto_cheque)),
+          estado: "EMITIDO",
+          observacion: t.observacion ?? null,
+          created_at: t.created_at,
+        }));
+
+        let { error: insErr } = await supabaseBrowser
+          .from("cheques_compras")
+          .insert(insertFull);
+
+        if (insErr) {
+          const insertCompat = tramos.map((t) => ({
+            id: t.id,
+            factura_id: String(t.factura_id),
+            numero_cheque: t.numero_cheque,
+            banco_emisor: t.banco_emisor,
+            fecha_vencimiento: t.fecha_vencimiento,
+            monto_capital: Math.round(Number(t.monto_capital ?? 0)),
+            monto_interes: Math.round(Number(t.monto_interes ?? 0)),
+            monto_cheque: Math.round(Number(t.monto_cheque)),
+            estado: "EMITIDO",
+            observacion: t.observacion ?? null,
+            created_at: t.created_at,
+          }));
+          const retry1 = await supabaseBrowser
+            .from("cheques_compras")
+            .insert(insertCompat);
+          insErr = retry1.error;
+
+          if (insErr) {
+            const insertMinimal = tramos.map((t) => ({
+              id: t.id,
+              factura_id: String(t.factura_id),
+              numero_cheque: t.numero_cheque,
+              banco_emisor: t.banco_emisor,
+              fecha_vencimiento: t.fecha_vencimiento,
+              monto_cheque: Math.round(Number(t.monto_cheque)),
+              estado: "EMITIDO",
+              observacion: t.observacion ?? null,
+              created_at: t.created_at,
+            }));
+            const retry2 = await supabaseBrowser
+              .from("cheques_compras")
+              .insert(insertMinimal);
+            insErr = retry2.error;
+          }
+        }
+
+        if (insErr) {
+          setErrorMsg(`Error al registrar cheques en base de datos: ${insErr.message}`);
+          return;
+        }
+
+        const facturasActualizadas: CanjeLoteSuccessResult["facturasActualizadas"] = [];
+
+        for (const item of facturasPrep) {
+          if (item.capitalCubierto <= 0) continue;
+          const cubiertaTotal = item.capitalCubierto >= item.saldoFactura || item.saldoRemanente <= 0;
+          const foliosAsociados = Array.from(item.foliosCheques);
+          const primerBanco = Array.from(item.bancosCheques)[0] || chequesPrep[0].bancoEmisor;
+          const primeraFechaCobro =
+            [...item.fechasCheques].sort()[0] || chequesPrep[0].fechaVencimiento;
+
+          const updatePayload: Record<string, unknown> = cubiertaTotal
+            ? {
+                estado: "CHEQUE",
+                modalidad: "CHEQUE",
+                modalidad_pago: "CHEQUE",
+                numero_cheque: foliosAsociados.join(", "),
+                banco_emisor: primerBanco,
+                fecha_vencimiento_cheque: primeraFechaCobro,
+                fecha_vencimiento: primeraFechaCobro,
+                canje_lote_id: String(canjeLoteId),
+                updated_at: nowIso,
+              }
+            : {
+                saldo_pendiente: item.saldoRemanente,
+                monto_saldo: item.saldoRemanente,
+                deuda_proveedor: item.saldoRemanente,
+                updated_at: nowIso,
+              };
+
+          let { error: updErr } = await supabaseBrowser
+            .from("facturas_compras")
+            .update(updatePayload)
+            .eq("id", item.fac.id);
+
+          if (updErr) {
+            delete updatePayload.canje_lote_id;
+            delete updatePayload.modalidad;
+            delete updatePayload.saldo_pendiente;
+            delete updatePayload.deuda_proveedor;
+            const retryUpd = await supabaseBrowser
+              .from("facturas_compras")
+              .update(updatePayload)
+              .eq("id", item.fac.id);
+            updErr = retryUpd.error;
+          }
+
+          if (updErr) {
+            setErrorMsg(
+              `Cheques creados, pero falló actualizar factura #${item.fac.folio}: ${updErr.message}`
+            );
+            return;
+          }
+
+          facturasActualizadas.push({
+            facturaId: String(item.fac.id),
+            cubiertaTotal,
+            saldoRemanente: item.saldoRemanente,
+            numeroCheque: foliosAsociados.join(", "),
+            bancoEmisor: primerBanco,
+            fechaVencimientoCheque: primeraFechaCobro,
+          });
+        }
+
+        onSuccess({ canjeLoteId, tramos, facturasActualizadas });
+        onClose();
+        return;
+      }
+
+      // Fallback a Server Action cuando no hay sesión JWT en navegador (ej. entorno local sin Supabase)
       const res = await emitirCanjeChequesLoteAction({
         facturas: facturasSeleccionadas.map((f) => ({
           facturaId: f.id,
@@ -596,7 +866,15 @@ export function CanjeChequesLoteModal({
 
       onSuccess();
       onClose();
-    });
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "Error inesperado al confirmar el canje agrupado."
+      );
+    } finally {
+      setIsPending(false);
+    }
   };
 
   if (!isOpen || !proveedorInfo) return null;
@@ -1103,6 +1381,17 @@ export function CanjeChequesLoteModal({
               </div>
             )}
           </div>
+
+          {/* Alerta de error visible justo encima de los botones de acción */}
+          {errorMsg && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-red-300 bg-red-50 p-3 text-xs font-semibold text-red-800 shadow-xs"
+            >
+              <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
 
           {/* Botones */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
