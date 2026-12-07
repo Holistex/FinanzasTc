@@ -588,10 +588,14 @@ export async function fetchFacturasComprasBrowser(): Promise<{
         }
       } else {
         const rawSaldoDb = fc.monto_saldo ?? fc.monto_total;
-        const saldoCalculado = Math.max(
+        const saldoDeudorReal = Math.max(
           0,
-          Math.min(rawSaldoDb, fc.monto_total - totalNeteado - totalPagadoReal)
+          Number(fc.monto_total || 0) - totalNeteado - totalPagadoReal
         );
+        const saldoCalculado =
+          totalNeteado > 0
+            ? saldoDeudorReal
+            : Math.max(0, Math.min(rawSaldoDb, saldoDeudorReal));
         fc.monto_saldo = saldoCalculado;
         (fc as unknown as Record<string, unknown>).saldo_pendiente = saldoCalculado;
         fc.deuda_proveedor = saldoCalculado;

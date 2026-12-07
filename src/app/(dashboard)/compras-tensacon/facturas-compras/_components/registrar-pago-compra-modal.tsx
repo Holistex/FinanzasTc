@@ -41,20 +41,33 @@ export function RegistrarPagoCompraModal({
   onSuccess,
   factura,
 }: RegistrarPagoCompraModalProps) {
-  // Saldo pendiente actual (evita falso $0 si saldo_pendiente es 0 con monto_saldo > 0 y no está PAGADA)
+  // Saldo pendiente actual (prioriza cálculo real cuando existen neteos registrados)
   const saldoActual = factura
     ? Math.max(
         0,
         Number(
           (() => {
+            if (factura.estado === "PAGADA") return 0;
+            const totalNeteado = (factura.neteos || []).reduce(
+              (sum, n) => sum + Number(n.monto_neteado || 0),
+              0
+            );
+            const totalChequesCobrados = (factura.cheques || [])
+              .filter((c) => c.estado === "COBRADO")
+              .reduce((sum, c) => sum + Number(c.monto_cheque || 0), 0);
+            if (Number(factura.tipo_doc) !== 61 && totalNeteado > 0) {
+              return Math.max(
+                0,
+                Number(factura.monto_total || 0) - totalNeteado - totalChequesCobrados
+              );
+            }
             const rec = factura as unknown as Record<string, unknown>;
             const sp = rec.saldo_pendiente;
             const ms = factura.monto_saldo;
             const useFallback =
-              factura.estado !== "PAGADA" &&
-              (sp === null ||
-                sp === undefined ||
-                (Number(sp) === 0 && Number(ms ?? factura.monto_total ?? 0) > 0));
+              sp === null ||
+              sp === undefined ||
+              (Number(sp) === 0 && Number(ms ?? factura.monto_total ?? 0) > 0);
             return useFallback ? (ms ?? factura.monto_total) : sp;
           })() || 0
         )

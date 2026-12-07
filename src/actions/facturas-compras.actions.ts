@@ -405,7 +405,11 @@ export async function getFacturasComprasAction(
             : ms !== undefined && ms !== null
             ? Number(ms)
             : fc.monto_total;
-        const saldoCalculado = Math.max(0, Math.min(rawSaldoDb, fc.monto_total - totalNeteado));
+        const saldoDeudorNeteado = Math.max(0, Number(fc.monto_total || 0) - totalNeteado);
+        const saldoCalculado =
+          totalNeteado > 0
+            ? saldoDeudorNeteado
+            : Math.max(0, Math.min(rawSaldoDb, saldoDeudorNeteado));
         fc.monto_saldo = saldoCalculado;
         (fc as unknown as Record<string, unknown>).saldo_pendiente = saldoCalculado;
         fc.deuda_proveedor = saldoCalculado;
@@ -1271,24 +1275,36 @@ export async function netearFacturaCompraAction(input: {
         };
       }
 
-      // 3. Calcular saldos desde neteos_compras en Supabase
-      const [{ data: neteosFacRows }, { data: neteosNcRows }] = await Promise.all([
-        supabase
-          .from("neteos_compras")
-          .select("monto_neteado")
-          .eq("factura_id", factura.id),
-        supabase
-          .from("neteos_compras")
-          .select("monto_neteado")
-          .eq("nota_credito_id", notaCredito.id),
-      ]);
+      // 3. Calcular saldos reales desde neteos_compras y pagos en Supabase
+      const [{ data: neteosFacRows }, { data: neteosNcRows }, { data: pagosFacRows }] =
+        await Promise.all([
+          supabase
+            .from("neteos_compras")
+            .select("monto_neteado")
+            .eq("factura_id", factura.id),
+          supabase
+            .from("neteos_compras")
+            .select("monto_neteado")
+            .eq("nota_credito_id", notaCredito.id),
+          supabase
+            .from("pagos_facturas_compras")
+            .select("monto_pagado")
+            .eq("factura_id", factura.id),
+        ]);
 
       const yaNeteadoFactura = (neteosFacRows || []).reduce(
         (acc: number, n: { monto_neteado?: number }) => acc + Number(n.monto_neteado || 0),
         0
       );
-      const saldoFactura = Math.max(0, Number(factura.monto_total) - yaNeteadoFactura);
-      if (saldoFactura <= 0) {
+      const yaPagadoFactura = (pagosFacRows || []).reduce(
+        (acc: number, p: { monto_pagado?: number }) => acc + Number(p.monto_pagado || 0),
+        0
+      );
+      const saldoActualFactura = Math.max(
+        0,
+        Math.abs(Number(factura.monto_total || 0)) - yaNeteadoFactura - yaPagadoFactura
+      );
+      if (saldoActualFactura <= 0) {
         return { success: false, error: "Esta factura ya no tiene saldo pendiente por pagar." };
       }
 
@@ -1296,28 +1312,33 @@ export async function netearFacturaCompraAction(input: {
         (acc: number, n: { monto_neteado?: number }) => acc + Number(n.monto_neteado || 0),
         0
       );
-      const saldoNC = Math.max(0, Number(notaCredito.monto_total) - yaUsadoNC);
-      if (saldoNC <= 0) {
+      const saldoDisponibleNC = Math.max(
+        0,
+        Math.abs(Number(notaCredito.monto_total || 0)) - yaUsadoNC
+      );
+      if (saldoDisponibleNC <= 0) {
         return {
           success: false,
           error: "Esta Nota de Crédito ya ha sido utilizada en su totalidad en otros neteos.",
         };
       }
 
-      let montoANetear = Math.min(saldoFactura, saldoNC);
+      let montoAplicado = Math.min(saldoActualFactura, saldoDisponibleNC);
       if (requestedManual) {
-        montoANetear = Math.min(requestedManual, montoANetear);
+        montoAplicado = Math.min(requestedManual, montoAplicado);
       }
-      if (montoANetear <= 0) {
+      if (montoAplicado <= 0) {
         return { success: false, error: "El monto a netear debe ser mayor a $0." };
       }
 
-      const nuevoSaldoFactura = Math.max(0, saldoFactura - montoANetear);
+      const nuevoSaldoFactura = Math.max(0, saldoActualFactura - montoAplicado);
+      const nuevoSaldoNC = Math.max(0, saldoDisponibleNC - montoAplicado);
+      const nowIso = new Date().toISOString();
 
       const { error: insErr } = await supabase.from("neteos_compras").insert({
         factura_id: factura.id,
         nota_credito_id: notaCredito.id,
-        monto_neteado: montoANetear,
+        monto_neteado: montoAplicado,
         saldo_restante: nuevoSaldoFactura,
       });
 
@@ -1325,17 +1346,52 @@ export async function netearFacturaCompraAction(input: {
         return { success: false, error: `Error al registrar el neteo: ${insErr.message}` };
       }
 
-      const { error: updErr } = await supabase
+      const facturaUpdatePayload: Record<string, unknown> = {
+        saldo_pendiente: nuevoSaldoFactura,
+        monto_saldo: nuevoSaldoFactura,
+        deuda_proveedor: nuevoSaldoFactura,
+        estado: nuevoSaldoFactura === 0 ? "NETEO_NC" : factura.estado,
+        updated_at: nowIso,
+      };
+      let { error: updErr } = await supabase
         .from("facturas_compras")
-        .update({
-          monto_saldo: nuevoSaldoFactura,
-          estado: nuevoSaldoFactura === 0 ? "NETEO_NC" : factura.estado,
-          updated_at: new Date().toISOString(),
-        })
+        .update(facturaUpdatePayload)
         .eq("id", factura.id);
 
       if (updErr) {
+        const fallbackPayload = {
+          monto_saldo: nuevoSaldoFactura,
+          estado: nuevoSaldoFactura === 0 ? "NETEO_NC" : factura.estado,
+          updated_at: nowIso,
+        };
+        const retry = await supabase
+          .from("facturas_compras")
+          .update(fallbackPayload)
+          .eq("id", factura.id);
+        updErr = retry.error;
+      }
+
+      if (updErr) {
         return { success: false, error: `Error al actualizar saldo de factura: ${updErr.message}` };
+      }
+
+      const ncUpdatePayload: Record<string, unknown> = {
+        saldo_pendiente: nuevoSaldoNC,
+        monto_saldo: nuevoSaldoNC,
+        updated_at: nowIso,
+      };
+      const { error: updNcErr } = await supabase
+        .from("facturas_compras")
+        .update(ncUpdatePayload)
+        .eq("id", notaCredito.id);
+      if (updNcErr) {
+        await supabase
+          .from("facturas_compras")
+          .update({
+            monto_saldo: nuevoSaldoNC,
+            updated_at: nowIso,
+          })
+          .eq("id", notaCredito.id);
       }
 
       revalidatePath("/compras-tensacon/facturas-compras");
@@ -1343,7 +1399,7 @@ export async function netearFacturaCompraAction(input: {
       revalidatePath("/compras-tensacon/deuda-proveedores");
       return {
         success: true,
-        montoNeteado: montoANetear,
+        montoNeteado: montoAplicado,
         saldoRestanteFactura: nuevoSaldoFactura,
       };
     }
@@ -1416,7 +1472,9 @@ export async function netearFacturaCompraAction(input: {
       return { success: false, error: "El monto a netear debe ser mayor a $0." };
     }
 
-    const nuevoSaldoFactura = saldoFactura - montoANetear;
+    const nuevoSaldoFactura = Math.max(0, saldoFactura - montoANetear);
+    const nuevoSaldoNC = Math.max(0, saldoNC - montoANetear);
+    const nowLocalIso = new Date().toISOString();
 
     // 7. Registrar vinculación en neteos_compras
     const newNeteo: NeteoCompra = {
@@ -1429,17 +1487,23 @@ export async function netearFacturaCompraAction(input: {
       nota_credito_folio: notaCredito.folio,
       rut_proveedor: factura.rut_proveedor,
       razon_social: factura.razon_social,
-      created_at: new Date().toISOString(),
+      created_at: nowLocalIso,
     };
 
     db.neteos_compras.unshift(newNeteo);
 
-    // 8. Actualizar Factura
+    // 8. Actualizar Factura y Nota de Crédito
     factura.monto_saldo = nuevoSaldoFactura;
-    factura.updated_at = new Date().toISOString();
+    (factura as unknown as Record<string, unknown>).saldo_pendiente = nuevoSaldoFactura;
+    factura.deuda_proveedor = nuevoSaldoFactura;
+    factura.updated_at = nowLocalIso;
     if (nuevoSaldoFactura === 0) {
       factura.estado = "NETEO_NC";
     }
+
+    notaCredito.monto_saldo = nuevoSaldoNC;
+    (notaCredito as unknown as Record<string, unknown>).saldo_pendiente = nuevoSaldoNC;
+    notaCredito.updated_at = nowLocalIso;
 
     writeLocalDb(db);
 
@@ -2198,6 +2262,25 @@ export async function registrarPagoFacturaCompraAction(
           .single();
 
         if (!supaErr && supaFac) {
+          const [{ data: neteosFacRows }, { data: pagosFacRows }] = await Promise.all([
+            supabase
+              .from("neteos_compras")
+              .select("monto_neteado")
+              .eq("factura_id", facturaId),
+            supabase
+              .from("pagos_facturas_compras")
+              .select("monto_pagado")
+              .eq("factura_id", facturaId),
+          ]);
+          const totalNeteadoFac = (neteosFacRows || []).reduce(
+            (acc: number, n: { monto_neteado?: number }) => acc + Number(n.monto_neteado || 0),
+            0
+          );
+          const totalPagadoFac = (pagosFacRows || []).reduce(
+            (acc: number, p: { monto_pagado?: number }) => acc + Number(p.monto_pagado || 0),
+            0
+          );
+
           const supaRec = supaFac as unknown as Record<string, unknown>;
           const sp = supaRec.saldo_pendiente;
           const ms = supaRec.monto_saldo;
@@ -2206,9 +2289,13 @@ export async function registrarPagoFacturaCompraAction(
             (sp === null ||
               sp === undefined ||
               (Number(sp) === 0 && Number(ms ?? supaRec.monto_total ?? 0) > 0));
-          saldoActual = Number(
+          const saldoDb = Number(
             useFallback ? (ms ?? supaRec.monto_total ?? 0) : (sp ?? 0)
           );
+          saldoActual =
+            totalNeteadoFac > 0 && String(supaFac.estado || "").toUpperCase() !== "PAGADA"
+              ? Math.max(0, Number(supaFac.monto_total || 0) - totalNeteadoFac - totalPagadoFac)
+              : saldoDb;
           if (!targetFactura) {
             targetFactura = {
               id: String(supaFac.id),

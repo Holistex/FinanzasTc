@@ -581,14 +581,37 @@ export function FacturasComprasTable({
   };
 
   const getSaldoPendienteFactura = (f: FacturaCompra): number => {
+    if (
+      f.estado === "PAGADA" ||
+      f.estado === "COMPRA_TC" ||
+      f.estado === "NETEO_NC" ||
+      f.condicion_pago === "CONTADO"
+    ) {
+      return 0;
+    }
+
+    const totalNeteado = (f.neteos || []).reduce(
+      (sum, n) => sum + Number(n.monto_neteado || 0),
+      0
+    );
+    const totalChequesCobrados = (f.cheques || [])
+      .filter((c) => c.estado === "COBRADO")
+      .reduce((sum, c) => sum + Number(c.monto_cheque || 0), 0);
+
+    if (Number(f.tipo_doc) !== 61 && totalNeteado > 0) {
+      return Math.max(
+        0,
+        Number(f.monto_total || 0) - totalNeteado - totalChequesCobrados
+      );
+    }
+
     const rec = f as unknown as Record<string, unknown>;
     const sp = rec.saldo_pendiente;
     const ms = f.monto_saldo;
     const useFallback =
-      f.estado !== "PAGADA" &&
-      (sp === null ||
-        sp === undefined ||
-        (Number(sp) === 0 && Number(ms ?? f.monto_total ?? 0) > 0));
+      sp === null ||
+      sp === undefined ||
+      (Number(sp) === 0 && Number(ms ?? f.monto_total ?? 0) > 0);
     const raw = useFallback ? (ms ?? f.monto_total) : sp;
     return Math.max(0, Number(raw || 0));
   };
@@ -1736,6 +1759,14 @@ export function FacturasComprasTable({
                         const isNC = doc.tipo_doc === 61;
                         const saldoNC = doc.saldo_restante_nc !== undefined ? doc.saldo_restante_nc : doc.monto_total;
                         const saldoFactura = getSaldoPendienteFactura(doc);
+                        const totalNeteadoDoc = (doc.neteos || []).reduce(
+                          (sum, n) => sum + Number(n.monto_neteado || 0),
+                          0
+                        );
+                        const montoNeteadoMostrado =
+                          totalNeteadoDoc > 0
+                            ? totalNeteadoDoc
+                            : Math.max(0, Number(doc.monto_total || 0) - saldoFactura);
 
                         return (
                           <tr key={doc.id} className="hover:bg-slate-50/80 transition-colors group">
@@ -1834,7 +1865,7 @@ export function FacturasComprasTable({
                                     {formatCLP(saldoFactura)}
                                   </span>
                                   <div className="text-[10px] text-slate-400">
-                                    Neteado: -{formatCLP(doc.monto_total - saldoFactura)}
+                                    Neteado: -{formatCLP(montoNeteadoMostrado)}
                                   </div>
                                 </div>
                               )}
