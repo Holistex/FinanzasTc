@@ -183,7 +183,17 @@ export async function getFacturasComprasAction(
           modalidad: (r.modalidad as string) || (r.modalidad_pago as string) || estadoFinal,
           factoring_id: factId,
           factoring_proveedor_id: factId,
+          factoring_nombre: r.factoring_nombre
+            ? String(r.factoring_nombre)
+            : factId
+            ? factoringMap.get(factId)?.razon_social || null
+            : null,
+          fecha_vencimiento_factoring: r.fecha_vencimiento_factoring
+            ? String(r.fecha_vencimiento_factoring)
+            : null,
           empresa_factoring_proveedor: factId ? factoringMap.get(factId) || null : null,
+          origen_previo: r.origen_previo ? String(r.origen_previo) : null,
+          canje_lote_id: r.canje_lote_id ? String(r.canje_lote_id) : null,
           confirming_id: confId,
           empresa_confirming: confId ? confirmingMap.get(confId) || null : null,
           numero_cheque: r.numero_cheque ? String(r.numero_cheque) : null,
@@ -437,6 +447,8 @@ export async function getFacturasComprasAction(
 
   let facNcCount = 0;
 
+  const chequesActivosConsolidados = new Map<string, number>();
+
   for (const item of rawCompras) {
     const monto = Number(item.monto_total || 0);
     const saldo = Number(item.monto_saldo !== undefined ? item.monto_saldo : monto);
@@ -455,9 +467,31 @@ export async function getFacturasComprasAction(
       (item as unknown as Record<string, unknown>).modalidad,
     ].map((v) => (v ? String(v).toUpperCase() : ""));
 
+    const activeCheques = (item.cheques || []).filter(
+      (c) => c.estado === "EMITIDO" || (c.estado as string) === "PENDIENTE"
+    );
+
     if (mods.includes("NETEO_NC")) {
       facNcCount += 1;
       totalNeteoNC += monto;
+    } else if (mods.includes("PAGADA") || mods.includes("COMPRA_TC")) {
+      // Ya saldada
+    } else if (
+      mods.includes("CHEQUE") ||
+      activeCheques.length > 0
+    ) {
+      if (activeCheques.length > 0) {
+        for (const ch of activeCheques) {
+          const key = `${String(ch.numero_cheque || "").trim().toUpperCase()}|${String(ch.banco_emisor || "").trim().toUpperCase()}|${String(ch.fecha_vencimiento || "").slice(0, 10)}`;
+          chequesActivosConsolidados.set(
+            key,
+            (chequesActivosConsolidados.get(key) || 0) + Number(ch.monto_cheque || 0)
+          );
+        }
+      } else {
+        const key = `LEGACY-${item.id}`;
+        chequesActivosConsolidados.set(key, saldo > 0 ? saldo : monto);
+      }
     } else if (mods.includes("FACTORING")) {
       totalFactoring += (saldo > 0 ? saldo : monto);
       cantidadFactoring += 1;
@@ -465,22 +499,18 @@ export async function getFacturasComprasAction(
       totalConfirming += (saldo > 0 ? saldo : monto);
       cantidadConfirming += 1;
     } else if (
-      mods.includes("CHEQUE") ||
-      Boolean(item.total_cheques_emitidos && item.total_cheques_emitidos > 0) ||
-      Boolean(item.cheques && item.cheques.length > 0)
-    ) {
-      totalCheque += (item.total_cheques_emitidos || (saldo > 0 ? saldo : monto));
-      cantidadCheque += 1;
-    } else if (
       !esEmpresaRelacionada(item.rut_proveedor) &&
-      !mods.includes("PAGADA") &&
-      !mods.includes("COMPRA_TC") &&
       item.condicion_pago !== "CONTADO" &&
       saldo > 0
     ) {
       totalDeudaProveedor += saldo;
       cantidadDeudaProveedor += 1;
     }
+  }
+
+  cantidadCheque = chequesActivosConsolidados.size;
+  for (const m of chequesActivosConsolidados.values()) {
+    totalCheque += m;
   }
 
   // Aplicar filtros a la lista retornada
@@ -1830,12 +1860,114 @@ export async function registrarChequesCompraAction(
 /** Alias para compatibilidad con llamadas de emisión de cheques */
 export const emitirChequeCompraAction = registrarChequesCompraAction;
 
+export interface CederLoteFactoringInput {
+  facturaIds: string[];
+  factoringId: string;
+  factoringNombre: string;
+  fechaVencimientoFactoring?: string | null;
+}
+
+/**
+ * Cede 1 o más facturas en lote a un Factoring de Proveedores.
+ */
+export async function cederLoteAFactoringAction(
+  input: CederLoteFactoringInput
+): Promise<{ success: boolean; count?: number; error?: string }> {
+  const auth = await assertCanManage(["facturas_compras", "compras_global"]);
+  if (!auth.authorized) {
+    return { success: false, error: auth.error || "Acceso denegado." };
+  }
+
+  try {
+    if (!input.facturaIds || input.facturaIds.length === 0) {
+      return { success: false, error: "Debe seleccionar al menos una factura." };
+    }
+    if (!input.factoringId || !input.factoringNombre) {
+      return { success: false, error: "Debe seleccionar una entidad de Factoring." };
+    }
+
+    const nowIso = new Date().toISOString();
+    const db = readLocalDb();
+    if (!db.facturas_compras) db.facturas_compras = [];
+
+    for (const fid of input.facturaIds) {
+      const idx = db.facturas_compras.findIndex((f) => f.id === fid);
+      if (idx !== -1) {
+        db.facturas_compras[idx].estado = "FACTORING";
+        db.facturas_compras[idx].modalidad = "FACTORING";
+        db.facturas_compras[idx].modalidad_pago = "FACTORING";
+        db.facturas_compras[idx].factoring_id = input.factoringId;
+        db.facturas_compras[idx].factoring_proveedor_id = input.factoringId;
+        db.facturas_compras[idx].factoring_nombre = input.factoringNombre;
+        if (input.fechaVencimientoFactoring) {
+          db.facturas_compras[idx].fecha_vencimiento_factoring =
+            input.fechaVencimientoFactoring;
+          db.facturas_compras[idx].fecha_vencimiento = input.fechaVencimientoFactoring;
+        }
+        db.facturas_compras[idx].updated_at = nowIso;
+      }
+    }
+    writeLocalDb(db);
+
+    if (isServerSupabaseConfigured()) {
+      const supabase = await createServerSupabaseClient();
+      const updatePayload: Record<string, unknown> = {
+        estado: "FACTORING",
+        modalidad: "FACTORING",
+        modalidad_pago: "FACTORING",
+        factoring_id: input.factoringId,
+        factoring_nombre: input.factoringNombre,
+        updated_at: nowIso,
+      };
+      if (input.fechaVencimientoFactoring) {
+        updatePayload.fecha_vencimiento_factoring = input.fechaVencimientoFactoring;
+        updatePayload.fecha_vencimiento = input.fechaVencimientoFactoring;
+      }
+
+      const { error: updErr } = await supabase
+        .from("facturas_compras")
+        .update(updatePayload)
+        .in("id", input.facturaIds);
+
+      if (updErr) {
+        delete updatePayload.modalidad;
+        delete updatePayload.factoring_nombre;
+        delete updatePayload.fecha_vencimiento_factoring;
+        const { error: retryErr } = await supabase
+          .from("facturas_compras")
+          .update(updatePayload)
+          .in("id", input.facturaIds);
+        if (retryErr) {
+          return {
+            success: false,
+            error: `Error al ceder a Factoring: ${retryErr.message}`,
+          };
+        }
+      }
+    }
+
+    revalidatePath("/compras-tensacon/facturas-compras");
+    revalidatePath("/compras-tensacon/compromisos");
+    revalidatePath("/compras-tensacon/deuda-proveedores");
+
+    return { success: true, count: input.facturaIds.length };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Error al ceder facturas a Factoring.",
+    };
+  }
+}
+
 export interface EmitirCanjeChequesLoteInput {
   facturas: Array<{
     facturaId: string;
     saldoPendiente?: number;
   }>;
   interesTotal: number;
+  origenPrevio?: "DEUDA_PROVEEDOR" | "FACTORING";
+  factoringId?: string | null;
+  factoringNombre?: string | null;
   cheques: Array<{
     numeroCheque: string;
     bancoEmisor: string;
@@ -2128,8 +2260,12 @@ export async function emitirCanjeChequesLoteAction(
         monto_capital: capTramo,
         monto_interes: intTramo,
         monto_cheque: montoTramo,
+        origen_previo: input.origenPrevio || null,
+        factoring_id: input.factoringId || fTarget.fac.factoring_id || null,
+        factoring_nombre:
+          input.factoringNombre || fTarget.fac.factoring_nombre || null,
         estado: "EMITIDO",
-        observacion: `[LOTE:${canjeLoteId}]${cSource.observacion ? ` ${cSource.observacion}` : ""}`,
+        observacion: `[LOTE:${canjeLoteId}]${input.origenPrevio ? `[ORIG:${input.origenPrevio}]` : ""}${input.factoringNombre ? `[FACT:${input.factoringNombre}]` : ""}${cSource.observacion ? ` ${cSource.observacion}` : ""}`,
         created_at: nowIso,
       });
 
@@ -2167,9 +2303,25 @@ export async function emitirCanjeChequesLoteAction(
         localIdx = 0;
       }
       const targetLocal = db.facturas_compras[localIdx];
+      const origenPrevioFac =
+        input.origenPrevio ||
+        (item.fac.estado === "FACTORING" ? "FACTORING" : "DEUDA_PROVEEDOR");
+      const factoringIdFinal = input.factoringId || item.fac.factoring_id || null;
+      const factoringNombreFinal =
+        input.factoringNombre || item.fac.factoring_nombre || null;
+
       targetLocal.estado = nuevoEstado;
       targetLocal.modalidad = nuevoEstado;
       targetLocal.modalidad_pago = nuevoEstado;
+      targetLocal.origen_previo = origenPrevioFac;
+      targetLocal.canje_lote_id = canjeLoteId;
+      if (factoringIdFinal) {
+        targetLocal.factoring_id = factoringIdFinal;
+        targetLocal.factoring_proveedor_id = factoringIdFinal;
+      }
+      if (factoringNombreFinal) {
+        targetLocal.factoring_nombre = factoringNombreFinal;
+      }
       targetLocal.monto_saldo = nuevoSaldoDb;
       (targetLocal as unknown as Record<string, unknown>).saldo_pendiente = nuevoSaldoDb;
       targetLocal.deuda_proveedor = nuevoSaldoDb;
@@ -2195,6 +2347,9 @@ export async function emitirCanjeChequesLoteAction(
         monto_cheque: t.monto_cheque,
         monto_capital: t.monto_capital ?? t.monto_cheque,
         monto_interes: t.monto_interes ?? 0,
+        origen_previo: t.origen_previo ?? null,
+        factoring_id: t.factoring_id ?? null,
+        factoring_nombre: t.factoring_nombre ?? null,
         estado: t.estado,
         observacion: t.observacion ?? null,
         created_at: t.created_at,
@@ -2236,10 +2391,19 @@ export async function emitirCanjeChequesLoteAction(
         const nuevoEstado: EstadoFacturaCompra = cubiertaTotal ? "CHEQUE" : "DEUDA_PROVEEDOR";
         const nuevoSaldoDb = cubiertaTotal ? item.saldoPendiente : item.saldoRemanente;
 
+        const origenPrevioFac =
+          input.origenPrevio ||
+          (item.fac.estado === "FACTORING" ? "FACTORING" : "DEUDA_PROVEEDOR");
+        const factoringIdFinal = input.factoringId || item.fac.factoring_id || null;
+        const factoringNombreFinal =
+          input.factoringNombre || item.fac.factoring_nombre || null;
+
         const updatePayload: Record<string, unknown> = {
           estado: nuevoEstado,
           modalidad: nuevoEstado,
           modalidad_pago: nuevoEstado,
+          origen_previo: origenPrevioFac,
+          canje_lote_id: canjeLoteId,
           monto_saldo: nuevoSaldoDb,
           saldo_pendiente: nuevoSaldoDb,
           deuda_proveedor: nuevoSaldoDb,
@@ -2248,6 +2412,8 @@ export async function emitirCanjeChequesLoteAction(
           fecha_vencimiento_cheque: cubiertaTotal ? minFechaVcto : null,
           updated_at: nowIso,
         };
+        if (factoringIdFinal) updatePayload.factoring_id = factoringIdFinal;
+        if (factoringNombreFinal) updatePayload.factoring_nombre = factoringNombreFinal;
         if (cubiertaTotal) {
           updatePayload.fecha_vencimiento = minFechaVcto;
         }
@@ -2261,6 +2427,9 @@ export async function emitirCanjeChequesLoteAction(
           delete updatePayload.modalidad;
           delete updatePayload.saldo_pendiente;
           delete updatePayload.deuda_proveedor;
+          delete updatePayload.origen_previo;
+          delete updatePayload.canje_lote_id;
+          delete updatePayload.factoring_nombre;
           await supabase
             .from("facturas_compras")
             .update(updatePayload)
@@ -2292,14 +2461,407 @@ export async function emitirCanjeChequesLoteAction(
 }
 
 /**
+ * Paga / cobra un cheque físico individual (consolidando todos sus tramos multi-factura).
+ * Marca sus tramos como COBRADO, registra 1 egreso consolidado en pagos_facturas_compras/pagos_compras,
+ * y marca como PAGADA sólo las facturas cuyos cheques asociados ya estén todos cobrados.
+ */
+export async function pagarChequeIndividualAction(params: {
+  chequeIds?: string[];
+  numeroCheque: string;
+  bancoEmisor: string;
+  fechaVencimiento: string;
+  canjeLoteId?: string | null;
+  fechaPagoReal: string;
+  observacion?: string | null;
+}): Promise<{ success: boolean; montoPagado?: number; error?: string }> {
+  const auth = await assertCanManage(["facturas_compras", "compras_global"]);
+  if (!auth.authorized) {
+    return { success: false, error: auth.error || "Acceso denegado." };
+  }
+
+  try {
+    const nowIso = new Date().toISOString();
+    const usuarioSesion = auth.session?.nombre || auth.session?.usuario || "Sistema";
+    const db = readLocalDb();
+    if (!db.cheques_compras) db.cheques_compras = [];
+    if (!db.facturas_compras) db.facturas_compras = [];
+    if (!db.pagos_compras) db.pagos_compras = [];
+
+    const hasSupa = isServerSupabaseConfigured();
+    const supabase = hasSupa ? await createServerSupabaseClient() : null;
+
+    let tramosTarget: ChequeCompra[] = [];
+
+    if (supabase) {
+      let query = supabase
+        .from("cheques_compras")
+        .select("*")
+        .in("estado", ["EMITIDO", "PENDIENTE"]);
+      if (params.chequeIds && params.chequeIds.length > 0) {
+        query = query.in("id", params.chequeIds);
+      } else {
+        query = query
+          .eq("numero_cheque", params.numeroCheque)
+          .eq("banco_emisor", params.bancoEmisor)
+          .eq("fecha_vencimiento", params.fechaVencimiento);
+      }
+      const { data: supaChks } = await query;
+      if (supaChks && supaChks.length > 0) {
+        tramosTarget = supaChks as ChequeCompra[];
+      }
+    }
+
+    if (tramosTarget.length === 0) {
+      tramosTarget = db.cheques_compras.filter((c) => {
+        if (c.estado !== "EMITIDO" && (c.estado as string) !== "PENDIENTE") return false;
+        if (params.chequeIds && params.chequeIds.length > 0) {
+          return params.chequeIds.includes(c.id);
+        }
+        return (
+          c.numero_cheque.trim() === params.numeroCheque.trim() &&
+          c.banco_emisor.trim() === params.bancoEmisor.trim() &&
+          c.fecha_vencimiento.slice(0, 10) === params.fechaVencimiento.slice(0, 10)
+        );
+      });
+    }
+
+    if (tramosTarget.length === 0) {
+      return { success: false, error: "No se encontraron tramos activos para este cheque." };
+    }
+
+    const sumaCapital = tramosTarget.reduce(
+      (s, t) => s + Math.round(Number(t.monto_capital ?? t.monto_cheque ?? 0)),
+      0
+    );
+    const sumaInteres = tramosTarget.reduce(
+      (s, t) => s + Math.round(Number(t.monto_interes ?? 0)),
+      0
+    );
+    const montoTotalCheque = tramosTarget.reduce(
+      (s, t) => s + Math.round(Number(t.monto_cheque || 0)),
+      0
+    );
+
+    const targetIds = tramosTarget.map((t) => t.id);
+    const affectedFacturaIds = Array.from(new Set(tramosTarget.map((t) => t.factura_id)));
+
+    // Obtener metadata de facturas involucradas (folios, proveedor, factoring)
+    const facturasMap = new Map<string, FacturaCompra>();
+    if (supabase) {
+      const { data: supaFacs } = await supabase
+        .from("facturas_compras")
+        .select("*")
+        .in("id", affectedFacturaIds);
+      for (const f of (supaFacs || []) as Array<Record<string, unknown>>) {
+        facturasMap.set(String(f.id), f as unknown as FacturaCompra);
+      }
+    }
+    for (const fid of affectedFacturaIds) {
+      if (!facturasMap.has(fid)) {
+        const localF = db.facturas_compras.find((f) => f.id === fid);
+        if (localF) facturasMap.set(fid, localF);
+      }
+    }
+
+    const primaryFac = facturasMap.get(affectedFacturaIds[0]);
+    const foliosAsociados = affectedFacturaIds
+      .map((fid) => facturasMap.get(fid)?.folio)
+      .filter((f): f is number => Boolean(f))
+      .sort((a, b) => a - b);
+    const razonSocialProveedor = primaryFac?.razon_social || "Proveedor";
+    const rutProveedor = primaryFac?.rut_proveedor || "";
+
+    const extractFactoringFromObs = (obs?: string | null): string | null => {
+      const m = String(obs || "").match(/\[FACT:([^\]]+)\]/);
+      return m ? m[1] : null;
+    };
+    const factoringNombre =
+      tramosTarget.find((t) => t.factoring_nombre)?.factoring_nombre ||
+      tramosTarget.map((t) => extractFactoringFromObs(t.observacion)).find(Boolean) ||
+      primaryFac?.factoring_nombre ||
+      null;
+
+    const beneficiarioPago = factoringNombre || razonSocialProveedor;
+    const obsPago =
+      params.observacion?.trim() ||
+      `Pago a ${
+        factoringNombre
+          ? `${factoringNombre} (Factoring · Orig: ${razonSocialProveedor})`
+          : razonSocialProveedor
+      } — FAC #${foliosAsociados.join(", #")}${
+        sumaInteres > 0
+          ? ` (Cap: ${formatCLP(sumaCapital)} + Int: ${formatCLP(sumaInteres)})`
+          : ""
+      }`;
+
+    // 1. Marcar tramos en cheques_compras como COBRADO
+    for (const c of db.cheques_compras) {
+      if (targetIds.includes(c.id)) {
+        c.estado = "COBRADO";
+        c.fecha_pago_real = params.fechaPagoReal;
+        c.pagado_por = usuarioSesion;
+        c.updated_at = nowIso;
+      }
+    }
+
+    // 2. Insertar 1 registro consolidado en pagos_compras (local) y pagos_facturas_compras (Supabase)
+    const pagoId = crypto.randomUUID();
+    const nuevoPagoLocal: PagoCompraHistorico = {
+      id: pagoId,
+      factura_id: primaryFac?.id,
+      rut_proveedor: rutProveedor,
+      razon_social: factoringNombre
+        ? `${factoringNombre} (Orig: ${razonSocialProveedor})`
+        : razonSocialProveedor,
+      folio: primaryFac?.folio || 0,
+      tipo_doc: primaryFac?.tipo_doc || 33,
+      modalidad_pago: "CHEQUE",
+      monto_pagado: montoTotalCheque,
+      fecha_real_pago: params.fechaPagoReal,
+      observacion: obsPago,
+      comprobante_ref: `Cheque #${params.numeroCheque} (${params.bancoEmisor})`,
+      pagado_por: usuarioSesion,
+      usuario_nombre: usuarioSesion,
+      created_at: nowIso,
+    };
+    db.pagos_compras.unshift(nuevoPagoLocal);
+
+    if (supabase) {
+      const { error: updChkErr } = await supabase
+        .from("cheques_compras")
+        .update({
+          estado: "COBRADO",
+          fecha_pago_real: params.fechaPagoReal,
+          pagado_por: usuarioSesion,
+          updated_at: nowIso,
+        })
+        .in("id", targetIds);
+
+      if (updChkErr) {
+        await supabase
+          .from("cheques_compras")
+          .update({
+            estado: "COBRADO",
+            updated_at: nowIso,
+          })
+          .in("id", targetIds);
+      }
+
+      const pagoSupaPayload: Record<string, unknown> = {
+        id: pagoId,
+        factura_id: primaryFac?.id || affectedFacturaIds[0],
+        monto_pago: montoTotalCheque,
+        monto_capital: sumaCapital,
+        monto_interes: sumaInteres,
+        fecha_pago: params.fechaPagoReal,
+        modalidad: "CHEQUE",
+        numero_cheque: params.numeroCheque,
+        banco_emisor: params.bancoEmisor,
+        beneficiario_pago: beneficiarioPago,
+        comprobante_ref: `Cheque #${params.numeroCheque} (${params.bancoEmisor})`,
+        observacion: obsPago,
+        pagado_por: usuarioSesion,
+        created_at: nowIso,
+      };
+      const { error: errPagoFac } = await supabase
+        .from("pagos_facturas_compras")
+        .insert(pagoSupaPayload);
+      if (errPagoFac) {
+        const pagoSupaMinimal = {
+          id: pagoId,
+          factura_id: primaryFac?.id || affectedFacturaIds[0],
+          monto_pago: montoTotalCheque,
+          fecha_pago: params.fechaPagoReal,
+          comprobante_ref: `Cheque #${params.numeroCheque} (${params.bancoEmisor})`,
+          observacion: obsPago,
+          created_at: nowIso,
+        };
+        const { error: errMin } = await supabase
+          .from("pagos_facturas_compras")
+          .insert(pagoSupaMinimal);
+        if (errMin) {
+          await supabase.from("pagos_compras").insert({
+            id: pagoId,
+            factura_id: primaryFac?.id || affectedFacturaIds[0],
+            rut_proveedor: rutProveedor,
+            razon_social: nuevoPagoLocal.razon_social,
+            folio: primaryFac?.folio || 0,
+            tipo_doc: primaryFac?.tipo_doc || 33,
+            modalidad_pago: "CHEQUE",
+            monto_pagado: montoTotalCheque,
+            fecha_real_pago: params.fechaPagoReal,
+            observacion: obsPago,
+            comprobante_ref: `Cheque #${params.numeroCheque} (${params.bancoEmisor})`,
+            pagado_por: usuarioSesion,
+            created_at: nowIso,
+          });
+        }
+      }
+    }
+
+    // 3. Verificar por cada factura si le quedan cheques pendientes
+    for (const fid of affectedFacturaIds) {
+      let remainingPending: ChequeCompra[] = [];
+      if (supabase) {
+        const { data: remRows } = await supabase
+          .from("cheques_compras")
+          .select("*")
+          .eq("factura_id", fid)
+          .in("estado", ["EMITIDO", "PENDIENTE"]);
+        remainingPending = (remRows || []) as ChequeCompra[];
+      } else {
+        remainingPending = db.cheques_compras.filter(
+          (c) =>
+            c.factura_id === fid &&
+            (c.estado === "EMITIDO" || (c.estado as string) === "PENDIENTE")
+        );
+      }
+
+      const localIdx = db.facturas_compras.findIndex((f) => f.id === fid);
+      if (remainingPending.length === 0) {
+        if (localIdx !== -1) {
+          db.facturas_compras[localIdx].estado = "PAGADA";
+          db.facturas_compras[localIdx].monto_saldo = 0;
+          (db.facturas_compras[localIdx] as unknown as Record<string, unknown>).saldo_pendiente = 0;
+          db.facturas_compras[localIdx].deuda_proveedor = 0;
+          db.facturas_compras[localIdx].pagado_por = usuarioSesion;
+          db.facturas_compras[localIdx].updated_at = nowIso;
+        }
+        if (supabase) {
+          await supabase
+            .from("facturas_compras")
+            .update({
+              estado: "PAGADA",
+              saldo_pendiente: 0,
+              monto_saldo: 0,
+              deuda_proveedor: 0,
+              pagado_por: usuarioSesion,
+              updated_at: nowIso,
+            })
+            .eq("id", fid);
+        }
+      } else {
+        const nextFecha = remainingPending
+          .map((c) => c.fecha_vencimiento)
+          .sort()[0];
+        if (localIdx !== -1 && nextFecha) {
+          db.facturas_compras[localIdx].fecha_vencimiento_cheque = nextFecha;
+          db.facturas_compras[localIdx].fecha_vencimiento = nextFecha;
+          db.facturas_compras[localIdx].updated_at = nowIso;
+        }
+        if (supabase && nextFecha) {
+          await supabase
+            .from("facturas_compras")
+            .update({
+              fecha_vencimiento_cheque: nextFecha,
+              fecha_vencimiento: nextFecha,
+              updated_at: nowIso,
+            })
+            .eq("id", fid);
+        }
+      }
+    }
+
+    writeLocalDb(db);
+    revalidatePath("/compras-tensacon/facturas-compras");
+    revalidatePath("/compras-tensacon/compromisos");
+    revalidatePath("/compras-tensacon/historico-pagos");
+    revalidatePath("/compras-tensacon/deuda-proveedores");
+
+    return { success: true, montoPagado: montoTotalCheque };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Error al pagar el cheque individual.",
+    };
+  }
+}
+
+/**
+ * Prorroga exclusivamente un cheque físico específico sin alterar las fechas de los demás cheques del lote.
+ */
+export async function prorrogarChequeIndividualAction(params: {
+  chequeIds?: string[];
+  numeroCheque: string;
+  bancoEmisor: string;
+  fechaVencimientoActual: string;
+  nuevaFechaVencimiento: string;
+  observacion?: string | null;
+}): Promise<{ success: boolean; error?: string }> {
+  const auth = await assertCanManage(["facturas_compras", "compras_global"]);
+  if (!auth.authorized) {
+    return { success: false, error: auth.error || "Acceso denegado." };
+  }
+
+  try {
+    if (!params.nuevaFechaVencimiento) {
+      return { success: false, error: "Debe indicar la nueva fecha de cobro." };
+    }
+
+    const nowIso = new Date().toISOString();
+    const db = readLocalDb();
+    if (!db.cheques_compras) db.cheques_compras = [];
+
+    const affectedFacturaIds = new Set<string>();
+    for (const c of db.cheques_compras) {
+      const match =
+        params.chequeIds && params.chequeIds.length > 0
+          ? params.chequeIds.includes(c.id)
+          : c.numero_cheque.trim() === params.numeroCheque.trim() &&
+            c.banco_emisor.trim() === params.bancoEmisor.trim() &&
+            c.fecha_vencimiento.slice(0, 10) === params.fechaVencimientoActual.slice(0, 10);
+      if (match) {
+        c.fecha_vencimiento = params.nuevaFechaVencimiento;
+        if (params.observacion) c.observacion = params.observacion;
+        c.updated_at = nowIso;
+        affectedFacturaIds.add(c.factura_id);
+      }
+    }
+
+    if (isServerSupabaseConfigured()) {
+      const supabase = await createServerSupabaseClient();
+      let query = supabase
+        .from("cheques_compras")
+        .update({
+          fecha_vencimiento: params.nuevaFechaVencimiento,
+          updated_at: nowIso,
+        });
+      if (params.chequeIds && params.chequeIds.length > 0) {
+        query = query.in("id", params.chequeIds);
+      } else {
+        query = query
+          .eq("numero_cheque", params.numeroCheque)
+          .eq("banco_emisor", params.bancoEmisor)
+          .eq("fecha_vencimiento", params.fechaVencimientoActual);
+      }
+      const { error: errUpd } = await query.select("factura_id");
+      if (errUpd) {
+        return { success: false, error: `Error al prorrogar cheque: ${errUpd.message}` };
+      }
+    }
+
+    writeLocalDb(db);
+    revalidatePath("/compras-tensacon/facturas-compras");
+    revalidatePath("/compras-tensacon/compromisos");
+    return { success: true };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Error al prorrogar el cheque.",
+    };
+  }
+}
+
+/**
  * Reversa un cheque emitido (exclusivo perfil ADMINISTRADOR):
- * Elimina el cheque de cheques_compras y restaura la factura a Facturas Pendientes / Cartera.
- * Si reversarLote=true, revierte todo el Canje Agrupado y restaura todas las facturas vinculadas.
+ * Elimina el cheque de cheques_compras y restaura la factura a Factoring o Facturas Pendientes / Cartera.
  */
 export async function reversarChequeCompraAction(params: {
   facturaId: string;
   chequeId?: string | null;
+  chequeIds?: string[];
   reversarLote?: boolean;
+  destinoReversa?: "FACTORING" | "CARTERA";
 }): Promise<{ success: boolean; facturasRestauradas?: number; error?: string }> {
   try {
     await assertIsAdmin();
@@ -2404,6 +2966,17 @@ export async function reversarChequeCompraAction(params: {
         }
       }
 
+      if (params.chequeIds && params.chequeIds.length > 0 && !params.reversarLote) {
+        const { data: targetRows } = await supabase
+          .from("cheques_compras")
+          .select("*")
+          .in("id", params.chequeIds);
+        for (const rc of (targetRows || []) as ChequeCompra[]) {
+          chequesAEliminarIds.add(rc.id);
+          affectedFacturaIds.add(rc.factura_id);
+        }
+      }
+
       if (chequesAEliminarIds.size > 0) {
         const idsArr = Array.from(chequesAEliminarIds);
         db.cheques_compras = db.cheques_compras.filter((c) => !chequesAEliminarIds.has(c.id));
@@ -2414,6 +2987,12 @@ export async function reversarChequeCompraAction(params: {
         if (delErr) {
           return { success: false, error: `Error al eliminar cheques del lote: ${delErr.message}` };
         }
+      } else if (params.chequeIds && params.chequeIds.length > 0) {
+        const targetSet = new Set(params.chequeIds);
+        for (const c of db.cheques_compras) {
+          if (targetSet.has(c.id)) affectedFacturaIds.add(c.factura_id);
+        }
+        db.cheques_compras = db.cheques_compras.filter((c) => !targetSet.has(c.id));
       } else if (params.chequeId) {
         db.cheques_compras = db.cheques_compras.filter((c) => c.id !== params.chequeId);
         const { error: delErr } = await supabase
@@ -2467,6 +3046,14 @@ export async function reversarChequeCompraAction(params: {
           );
           const remaining = (remCheques || []) as ChequeCompra[];
 
+          const origenFac = String(facRec.origen_previo || "").toUpperCase();
+          const hasFactoringInfo = Boolean(facRec.factoring_id || facRec.factoring_nombre);
+          const restaurarAFactoring =
+            params.destinoReversa === "FACTORING" ||
+            (params.destinoReversa !== "CARTERA" &&
+              (origenFac === "FACTORING" || hasFactoringInfo));
+          const estadoRestaurado = restaurarAFactoring ? "FACTORING" : "DEUDA_PROVEEDOR";
+
           const updatePayload: Record<string, unknown> =
             remaining.length > 0
               ? {
@@ -2483,9 +3070,9 @@ export async function reversarChequeCompraAction(params: {
                   updated_at: nowIso,
                 }
               : {
-                  estado: "DEUDA_PROVEEDOR",
-                  modalidad: "DEUDA_PROVEEDOR",
-                  modalidad_pago: "DEUDA_PROVEEDOR",
+                  estado: estadoRestaurado,
+                  modalidad: estadoRestaurado,
+                  modalidad_pago: estadoRestaurado,
                   numero_cheque: null,
                   banco_emisor: null,
                   fecha_vencimiento_cheque: null,
@@ -2539,6 +3126,12 @@ export async function reversarChequeCompraAction(params: {
         db.cheques_compras = db.cheques_compras.filter(
           (c) => !chequesAEliminarIds.has(c.id)
         );
+      } else if (params.chequeIds && params.chequeIds.length > 0) {
+        const targetSet = new Set(params.chequeIds);
+        for (const c of db.cheques_compras) {
+          if (targetSet.has(c.id)) affectedFacturaIds.add(c.factura_id);
+        }
+        db.cheques_compras = db.cheques_compras.filter((c) => !targetSet.has(c.id));
       } else if (params.chequeId) {
         db.cheques_compras = db.cheques_compras.filter(
           (c) => c.id !== params.chequeId
@@ -2573,9 +3166,22 @@ export async function reversarChequeCompraAction(params: {
           db.facturas_compras[fIdx].fecha_vencimiento =
             remLocal[0].fecha_vencimiento;
         } else {
-          db.facturas_compras[fIdx].estado = "DEUDA_PROVEEDOR";
-          db.facturas_compras[fIdx].modalidad = "DEUDA_PROVEEDOR";
-          db.facturas_compras[fIdx].modalidad_pago = "DEUDA_PROVEEDOR";
+          const origenFacLocal = String(
+            db.facturas_compras[fIdx].origen_previo || ""
+          ).toUpperCase();
+          const hasFactoringLocal = Boolean(
+            db.facturas_compras[fIdx].factoring_id ||
+              db.facturas_compras[fIdx].factoring_nombre
+          );
+          const restaurarAFactoring =
+            params.destinoReversa === "FACTORING" ||
+            (params.destinoReversa !== "CARTERA" &&
+              (origenFacLocal === "FACTORING" || hasFactoringLocal));
+          const estadoRestaurado = restaurarAFactoring ? "FACTORING" : "DEUDA_PROVEEDOR";
+
+          db.facturas_compras[fIdx].estado = estadoRestaurado;
+          db.facturas_compras[fIdx].modalidad = estadoRestaurado;
+          db.facturas_compras[fIdx].modalidad_pago = estadoRestaurado;
           db.facturas_compras[fIdx].numero_cheque = null;
           db.facturas_compras[fIdx].banco_emisor = null;
           db.facturas_compras[fIdx].fecha_vencimiento_cheque = null;

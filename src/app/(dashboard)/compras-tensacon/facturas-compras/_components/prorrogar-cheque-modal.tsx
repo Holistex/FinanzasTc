@@ -12,7 +12,11 @@ import {
   FileText,
 } from "lucide-react";
 import { FacturaCompra, ChequeCompra } from "@/types/database.types";
-import { prorrogarChequeCompraAction } from "@/actions/facturas-compras.actions";
+import {
+  prorrogarChequeCompraAction,
+  prorrogarChequeIndividualAction,
+} from "@/actions/facturas-compras.actions";
+import { ChequeConsolidadoItem } from "./pagar-cheque-individual-modal";
 import { formatCLP, formatRutDisplay, formatDateCL } from "@/lib/utils";
 
 interface ProrrogarChequeModalProps {
@@ -20,6 +24,7 @@ interface ProrrogarChequeModalProps {
   onClose: () => void;
   onSuccess: () => void;
   factura: FacturaCompra | null;
+  chequeConsolidado?: ChequeConsolidadoItem | null;
 }
 
 export function ProrrogarChequeModal({
@@ -27,6 +32,7 @@ export function ProrrogarChequeModal({
   onClose,
   onSuccess,
   factura,
+  chequeConsolidado = null,
 }: ProrrogarChequeModalProps) {
   const [nuevaFecha, setNuevaFecha] = useState<string>("");
   const [selectedChequeId, setSelectedChequeId] = useState<string>("TODOS");
@@ -35,7 +41,17 @@ export function ProrrogarChequeModal({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    if (factura && isOpen) {
+    if (!isOpen) return;
+    if (chequeConsolidado) {
+      setNuevaFecha(
+        chequeConsolidado.fechaVencimiento || new Date().toISOString().slice(0, 10)
+      );
+      setSelectedChequeId("TODOS");
+      setObservacion("");
+      setErrorMessage(null);
+      return;
+    }
+    if (factura) {
       const fechaActual =
         factura.fecha_vencimiento_cheque ||
         factura.fecha_vencimiento ||
@@ -45,17 +61,24 @@ export function ProrrogarChequeModal({
       setObservacion("");
       setErrorMessage(null);
     }
-  }, [factura, isOpen]);
+  }, [factura, chequeConsolidado, isOpen]);
 
-  if (!isOpen || !factura) return null;
+  if (!isOpen || (!factura && !chequeConsolidado)) return null;
 
-  const cheques = factura.cheques || [];
+  const cheques = factura?.cheques || [];
   const fechaActualCheque =
-    factura.fecha_vencimiento_cheque || factura.fecha_vencimiento || "—";
-  const saldoActivo =
-    factura.monto_saldo !== undefined && factura.monto_saldo !== null && factura.monto_saldo > 0
-      ? factura.monto_saldo
-      : factura.monto_total;
+    chequeConsolidado?.fechaVencimiento ||
+    factura?.fecha_vencimiento_cheque ||
+    factura?.fecha_vencimiento ||
+    "—";
+  const saldoActivo = chequeConsolidado
+    ? chequeConsolidado.montoTotal
+    : factura &&
+      factura.monto_saldo !== undefined &&
+      factura.monto_saldo !== null &&
+      factura.monto_saldo > 0
+    ? factura.monto_saldo
+    : factura?.monto_total || 0;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -68,12 +91,21 @@ export function ProrrogarChequeModal({
 
     setIsSubmitting(true);
     try {
-      const res = await prorrogarChequeCompraAction({
-        facturaId: factura.id,
-        chequeId: selectedChequeId !== "TODOS" ? selectedChequeId : null,
-        nuevaFechaVencimiento: nuevaFecha,
-        observacion: observacion.trim() || null,
-      });
+      const res = chequeConsolidado
+        ? await prorrogarChequeIndividualAction({
+            chequeIds: chequeConsolidado.chequeIds,
+            numeroCheque: chequeConsolidado.numeroCheque,
+            bancoEmisor: chequeConsolidado.bancoEmisor,
+            fechaVencimientoActual: chequeConsolidado.fechaVencimiento,
+            nuevaFechaVencimiento: nuevaFecha,
+            observacion: observacion.trim() || null,
+          })
+        : await prorrogarChequeCompraAction({
+            facturaId: factura!.id,
+            chequeId: selectedChequeId !== "TODOS" ? selectedChequeId : null,
+            nuevaFechaVencimiento: nuevaFecha,
+            observacion: observacion.trim() || null,
+          });
 
       if (res.success) {
         onSuccess();
@@ -127,27 +159,38 @@ export function ProrrogarChequeModal({
             </div>
           )}
 
-          {/* Resumen Factura */}
+          {/* Resumen Cheque / Factura */}
           <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 space-y-2">
             <div className="flex items-center justify-between text-slate-800">
               <span className="font-semibold text-slate-600 flex items-center gap-1.5">
                 <FileText className="h-3.5 w-3.5 text-slate-400" />
-                Factura #{factura.folio}
+                {chequeConsolidado
+                  ? `Cheque #${chequeConsolidado.numeroCheque} (${chequeConsolidado.facturas.map((f) => `FAC #${f.folio}`).join(", ")})`
+                  : `Factura #${factura?.folio}`}
               </span>
               <span className="font-bold font-mono text-slate-900">
                 {formatCLP(saldoActivo)}
               </span>
             </div>
             <div className="text-[11px] text-slate-600">
-              <span className="font-semibold text-slate-700">{factura.razon_social}</span>
+              <span className="font-semibold text-slate-700">
+                {chequeConsolidado
+                  ? chequeConsolidado.esFactoring && chequeConsolidado.factoringNombre
+                    ? `${chequeConsolidado.factoringNombre} (Orig: ${chequeConsolidado.razonSocialProveedor})`
+                    : chequeConsolidado.razonSocialProveedor
+                  : factura?.razon_social}
+              </span>
               <span className="text-slate-400 ml-1 font-mono">
-                ({formatRutDisplay(factura.rut_proveedor)})
+                ({formatRutDisplay(chequeConsolidado?.rutProveedor || factura?.rut_proveedor || "")})
               </span>
             </div>
 
             <div className="flex items-center justify-between pt-1 border-t border-slate-200/60 text-[11px]">
               <span className="text-slate-500">
-                Banco Emisor: <strong className="text-slate-700">{factura.banco_emisor || "Banco"}</strong>
+                Banco Emisor:{" "}
+                <strong className="text-slate-700">
+                  {chequeConsolidado?.bancoEmisor || factura?.banco_emisor || "Banco"}
+                </strong>
               </span>
               <span className="text-slate-500">
                 Vigente: <strong className="text-amber-800 font-mono">{formatDateCL(fechaActualCheque)}</strong>

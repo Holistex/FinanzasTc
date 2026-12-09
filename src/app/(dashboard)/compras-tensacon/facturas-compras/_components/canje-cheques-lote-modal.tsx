@@ -13,7 +13,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { ChequeCompra, FacturaCompra, MantenedorBanco } from "@/types/database.types";
+import {
+  ChequeCompra,
+  EmpresaFactoringProveedor,
+  FacturaCompra,
+  MantenedorBanco,
+} from "@/types/database.types";
 import { emitirCanjeChequesLoteAction } from "@/actions/facturas-compras.actions";
 import { fetchAllAuthenticated, waitForAuthenticatedSession } from "@/lib/fetchAllAuthenticated";
 import { supabaseBrowser } from "@/lib/supabaseBrowser";
@@ -33,6 +38,9 @@ type FrecuenciaCuotas = "SEMANAL" | "QUINCENAL" | "MENSUAL";
 
 export interface CanjeLoteSuccessResult {
   canjeLoteId: string;
+  origenPrevio: "DEUDA_PROVEEDOR" | "FACTORING";
+  factoringId: string | null;
+  factoringNombre: string | null;
   tramos: ChequeCompra[];
   facturasActualizadas: Array<{
     facturaId: string;
@@ -51,6 +59,7 @@ interface CanjeChequesLoteModalProps {
   facturasIniciales: FacturaCompra[];
   allPendingFacturas: FacturaCompra[];
   getSaldoPendiente: (f: FacturaCompra) => number;
+  factoringProveedores?: EmpresaFactoringProveedor[];
   bancosDisponibles?: string[];
 }
 
@@ -64,7 +73,6 @@ const BANCOS_SUGERIDOS = [
   "BANCO SECURITY",
   "BANCO BICE",
   "BANCO CONSORCIO",
-  "GBV CAPITALES",
 ];
 
 function getTodayChileISO(): string {
@@ -154,6 +162,7 @@ export function CanjeChequesLoteModal({
   facturasIniciales,
   allPendingFacturas,
   getSaldoPendiente,
+  factoringProveedores = [],
   bancosDisponibles,
 }: CanjeChequesLoteModalProps) {
   const [isPending, setIsPending] = useState(false);
@@ -162,6 +171,12 @@ export function CanjeChequesLoteModal({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [interesInput, setInteresInput] = useState<string>("");
   const [interesTotal, setInteresTotal] = useState<number>(0);
+
+  // Beneficiario / Factoring
+  const [origenPrevio, setOrigenPrevio] = useState<"DEUDA_PROVEEDOR" | "FACTORING">(
+    "DEUDA_PROVEEDOR"
+  );
+  const [selectedFactoringId, setSelectedFactoringId] = useState<string>("");
 
   // Catálogo de bancos (mantenedor_bancos + sugeridos)
   const [bancosCatalogo, setBancosCatalogo] = useState<string[]>(BANCOS_SUGERIDOS);
@@ -235,6 +250,29 @@ export function CanjeChequesLoteModal({
     setSelectedIds(initIds);
     setInteresInput("");
     setInteresTotal(0);
+
+    const cameFromFactoring = facturasIniciales.some(
+      (f) => String(f.estado || "").toUpperCase() === "FACTORING"
+    );
+    const firstFactId =
+      facturasIniciales.find((f) => f.factoring_id)?.factoring_id || "";
+    const firstFactName =
+      facturasIniciales.find((f) => f.factoring_nombre)?.factoring_nombre ||
+      facturasIniciales.find((f) => f.empresa_factoring_proveedor?.razon_social)
+        ?.empresa_factoring_proveedor?.razon_social ||
+      "";
+    const matchedFact =
+      factoringProveedores.find((fp) => fp.id === firstFactId) ||
+      factoringProveedores.find(
+        (fp) =>
+          firstFactName &&
+          fp.razon_social.toUpperCase() === firstFactName.toUpperCase()
+      );
+    setOrigenPrevio(cameFromFactoring ? "FACTORING" : "DEUDA_PROVEEDOR");
+    setSelectedFactoringId(
+      cameFromFactoring ? matchedFact?.id || firstFactId || "" : ""
+    );
+
     setCantCheques(1);
     setFolioInicial("");
     setBancoAsistente("");
@@ -588,6 +626,33 @@ export function CanjeChequesLoteModal({
       return;
     }
 
+    const cameFromFactoring = facturasSeleccionadas.some(
+      (f) => String(f.estado || "").toUpperCase() === "FACTORING"
+    );
+    const resolvedFactoring =
+      factoringProveedores.find((fp) => fp.id === selectedFactoringId) || null;
+    const fallbackFactNombre =
+      facturasSeleccionadas.find((f) => f.factoring_nombre)?.factoring_nombre ||
+      facturasSeleccionadas.find((f) => f.empresa_factoring_proveedor?.razon_social)
+        ?.empresa_factoring_proveedor?.razon_social ||
+      null;
+    const resolvedFactoringId =
+      origenPrevio === "FACTORING"
+        ? resolvedFactoring?.id ||
+          selectedFactoringId ||
+          facturasSeleccionadas.find((f) => f.factoring_id)?.factoring_id ||
+          null
+        : null;
+    const resolvedFactoringNombre =
+      origenPrevio === "FACTORING"
+        ? resolvedFactoring?.razon_social || fallbackFactNombre || null
+        : null;
+
+    if (origenPrevio === "FACTORING" && !resolvedFactoringNombre) {
+      setErrorMsg("Debe seleccionar la entidad de Factoring beneficiaria de los cheques.");
+      return;
+    }
+
     setIsPending(true);
     try {
       const session = await waitForAuthenticatedSession();
@@ -697,8 +762,11 @@ export function CanjeChequesLoteModal({
             monto_capital: Math.round(capTramo),
             monto_interes: Math.round(intTramo),
             monto_cheque: Math.round(montoTramo),
+            origen_previo: origenPrevio,
+            factoring_id: resolvedFactoringId,
+            factoring_nombre: resolvedFactoringNombre,
             estado: "EMITIDO",
-            observacion: `[LOTE:${canjeLoteId}]`,
+            observacion: `[LOTE:${canjeLoteId}][ORIG:${origenPrevio}]${resolvedFactoringNombre ? `[FACT:${resolvedFactoringNombre}]` : ""}`,
             created_at: nowIso,
           });
 
@@ -724,6 +792,9 @@ export function CanjeChequesLoteModal({
           monto_capital: Math.round(Number(t.monto_capital ?? 0)),
           monto_interes: Math.round(Number(t.monto_interes ?? 0)),
           monto_cheque: Math.round(Number(t.monto_cheque)),
+          origen_previo: t.origen_previo ?? null,
+          factoring_id: t.factoring_id ?? null,
+          factoring_nombre: t.factoring_nombre ?? null,
           estado: "EMITIDO",
           observacion: t.observacion ?? null,
           created_at: t.created_at,
@@ -791,6 +862,10 @@ export function CanjeChequesLoteModal({
                 estado: "CHEQUE",
                 modalidad: "CHEQUE",
                 modalidad_pago: "CHEQUE",
+                origen_previo: cameFromFactoring ? "FACTORING" : origenPrevio,
+                factoring_id: resolvedFactoringId || item.fac.factoring_id || null,
+                factoring_nombre:
+                  resolvedFactoringNombre || item.fac.factoring_nombre || null,
                 numero_cheque: foliosAsociados.join(", "),
                 banco_emisor: primerBanco,
                 fecha_vencimiento_cheque: primeraFechaCobro,
@@ -815,6 +890,8 @@ export function CanjeChequesLoteModal({
             delete updatePayload.modalidad;
             delete updatePayload.saldo_pendiente;
             delete updatePayload.deuda_proveedor;
+            delete updatePayload.origen_previo;
+            delete updatePayload.factoring_nombre;
             const retryUpd = await supabaseBrowser
               .from("facturas_compras")
               .update(updatePayload)
@@ -839,7 +916,14 @@ export function CanjeChequesLoteModal({
           });
         }
 
-        onSuccess({ canjeLoteId, tramos, facturasActualizadas });
+        onSuccess({
+          canjeLoteId,
+          origenPrevio: cameFromFactoring ? "FACTORING" : origenPrevio,
+          factoringId: resolvedFactoringId,
+          factoringNombre: resolvedFactoringNombre,
+          tramos,
+          facturasActualizadas,
+        });
         onClose();
         return;
       }
@@ -851,6 +935,9 @@ export function CanjeChequesLoteModal({
           saldoPendiente: getSaldoPendiente(f),
         })),
         interesTotal,
+        origenPrevio: cameFromFactoring ? "FACTORING" : origenPrevio,
+        factoringId: resolvedFactoringId,
+        factoringNombre: resolvedFactoringNombre,
         cheques: cheques.map((c) => ({
           numeroCheque: c.numeroCheque.trim(),
           bancoEmisor: c.bancoEmisor.trim(),
@@ -993,6 +1080,91 @@ export function CanjeChequesLoteModal({
             )}
           </div>
 
+          {/* Beneficiario / Acreedor del Cheque */}
+          <div className="rounded-xl border border-purple-200 bg-purple-50/40 p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-purple-900">
+                Beneficiario / Acreedor del Cheque
+              </span>
+              {facturasSeleccionadas.some(
+                (f) => String(f.estado || "").toUpperCase() === "FACTORING"
+              ) && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-purple-100 px-2.5 py-0.5 text-[10px] font-bold text-purple-800 border border-purple-300">
+                  Origen: Factoring Cesionario
+                </span>
+              )}
+            </div>
+
+            {facturasSeleccionadas.some(
+              (f) => String(f.estado || "").toUpperCase() === "FACTORING"
+            ) ? (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-purple-200 bg-white px-3 py-2 text-xs">
+                <div>
+                  <span className="text-slate-500">Pagadero a (Acreedor): </span>
+                  <strong className="text-purple-900 font-bold">
+                    Factoring —{" "}
+                    {factoringProveedores.find((fp) => fp.id === selectedFactoringId)
+                      ?.razon_social ||
+                      facturasSeleccionadas.find((f) => f.factoring_nombre)
+                        ?.factoring_nombre ||
+                      facturasSeleccionadas.find(
+                        (f) => f.empresa_factoring_proveedor?.razon_social
+                      )?.empresa_factoring_proveedor?.razon_social ||
+                      "Factoring"}
+                  </strong>
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Proveedor Emisor: <strong>{proveedorInfo.razon_social}</strong> (
+                  {formatRutDisplay(proveedorInfo.rut_proveedor)})
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    ¿Pago a Proveedor Directo o a Factoring Cesionario?
+                  </label>
+                  <select
+                    value={origenPrevio}
+                    onChange={(e) =>
+                      setOrigenPrevio(
+                        e.target.value as "DEUDA_PROVEEDOR" | "FACTORING"
+                      )
+                    }
+                    className="h-8 w-full rounded-md border border-purple-300 bg-white px-2.5 text-xs font-semibold text-slate-900 focus:border-purple-500 focus:outline-none"
+                  >
+                    <option value="DEUDA_PROVEEDOR">
+                      Proveedor Directo ({proveedorInfo.razon_social})
+                    </option>
+                    <option value="FACTORING">
+                      Factoring Cesionario (Ceder y Documentar)
+                    </option>
+                  </select>
+                </div>
+
+                {origenPrevio === "FACTORING" && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Entidad de Factoring Beneficiaria *
+                    </label>
+                    <select
+                      value={selectedFactoringId}
+                      onChange={(e) => setSelectedFactoringId(e.target.value)}
+                      className="h-8 w-full rounded-md border border-purple-300 bg-white px-2.5 text-xs font-semibold text-purple-900 focus:border-purple-500 focus:outline-none"
+                    >
+                      <option value="">Seleccionar Factoring...</option>
+                      {factoringProveedores.map((fp) => (
+                        <option key={fp.id} value={fp.id}>
+                          {fp.razon_social} ({formatRutDisplay(fp.rut_proveedor)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* 2. Campo Global Intereses por Mora Total */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 items-center">
             <div>
@@ -1074,7 +1246,7 @@ export function CanjeChequesLoteModal({
 
               <div className="col-span-2 sm:col-span-1">
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Banco / Entidad
+                  Banco Emisor (Cta. Cte. Tensacon)
                 </label>
                 {bancoAsistenteManual ? (
                   <div className="flex gap-1">
@@ -1189,7 +1361,7 @@ export function CanjeChequesLoteModal({
                   <tr>
                     <th className="py-2 px-3 w-10">#</th>
                     <th className="py-2 px-3 min-w-[120px]">N° Cheque *</th>
-                    <th className="py-2 px-3 min-w-[200px]">Banco / Entidad Emisora *</th>
+                    <th className="py-2 px-3 min-w-[200px]">Banco Emisor (Cta. Cte. Tensacon) *</th>
                     <th className="py-2 px-3 min-w-[145px]">Fecha Cobro *</th>
                     <th className="py-2 px-3 text-right min-w-[155px]">Monto Total Cheque ($ CLP) *</th>
                     <th className="py-2 px-2 w-10"></th>

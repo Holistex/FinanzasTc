@@ -104,6 +104,15 @@ const CanjeChequesLoteModal = dynamic(
   () => import("./canje-cheques-lote-modal").then((m) => m.CanjeChequesLoteModal),
   { ssr: false }
 );
+const CederFactoringLoteModal = dynamic(
+  () => import("./ceder-factoring-lote-modal").then((m) => m.CederFactoringLoteModal),
+  { ssr: false }
+);
+const PagarChequeIndividualModal = dynamic(
+  () => import("./pagar-cheque-individual-modal").then((m) => m.PagarChequeIndividualModal),
+  { ssr: false }
+);
+import type { ChequeConsolidadoItem } from "./pagar-cheque-individual-modal";
 
 export type TabCompras =
   | "CARTERA"
@@ -446,11 +455,14 @@ export function FacturasComprasTable({
   const [sortVencimiento, setSortVencimiento] = useState<SortVencimientoOrder>("none");
   const [selectedFacturaIds, setSelectedFacturaIds] = useState<Set<string>>(new Set());
   const [canjeLoteFacturas, setCanjeLoteFacturas] = useState<FacturaCompra[] | null>(null);
+  const [cederFactoringFacturas, setCederFactoringFacturas] = useState<FacturaCompra[] | null>(null);
+  const [selectedChequeForPago, setSelectedChequeForPago] = useState<ChequeConsolidadoItem | null>(null);
+  const [selectedChequeForProrroga, setSelectedChequeForProrroga] = useState<ChequeConsolidadoItem | null>(null);
+  const [chequeAReversar, setChequeAReversar] = useState<ChequeConsolidadoItem | null>(null);
+  const [reversingChequeKey, setReversingChequeKey] = useState<string | null>(null);
 
   useEffect(() => {
-    if (activeTab !== "CARTERA") {
-      setSelectedFacturaIds(new Set());
-    }
+    setSelectedFacturaIds(new Set());
   }, [activeTab]);
 
   const toggleSortVencimiento = () => {
@@ -715,7 +727,151 @@ export function FacturasComprasTable({
     [facturasEmpRelacionada]
   );
 
-  // 2. Facturas con Cheques: [f.estado, f.modalidad_pago, f.modalidad].some(v => v?.toUpperCase() === 'CHEQUE') o vinculadas
+  // 2. Cheques Consolidados por Documento Físico (1 fila = 1 cheque por pagar)
+  const chequesConsolidados = useMemo<ChequeConsolidadoItem[]>(() => {
+    const map = new Map<string, ChequeConsolidadoItem & { _facMap: Map<string, number> }>();
+
+    const extractTag = (obs: string | null | undefined, tag: string): string | null => {
+      const m = String(obs || "").match(new RegExp(`\\[${tag}:([^\\]]+)\\]`));
+      return m ? m[1] : null;
+    };
+
+    for (const f of data) {
+      if (f.tipo_doc === 61) continue;
+      const activeCheques = (f.cheques || []).filter(
+        (c) => c.estado === "EMITIDO" || (c.estado as string) === "PENDIENTE"
+      );
+
+      if (activeCheques.length > 0) {
+        for (const ch of activeCheques) {
+          const nro = String(ch.numero_cheque || "").trim();
+          const banco = String(ch.banco_emisor || f.banco_emisor || "Banco").trim();
+          const fecha = String(ch.fecha_vencimiento || f.fecha_vencimiento_cheque || f.fecha_vencimiento || "").slice(0, 10);
+          const key = `${nro.toUpperCase()}|${banco.toUpperCase()}|${fecha}`;
+
+          const cap = Math.round(Number(ch.monto_capital ?? ch.monto_cheque ?? 0));
+          const intr = Math.round(Number(ch.monto_interes ?? 0));
+          const tot = Math.round(Number(ch.monto_cheque || cap + intr));
+
+          const factNombre =
+            ch.factoring_nombre ||
+            extractTag(ch.observacion, "FACT") ||
+            f.factoring_nombre ||
+            f.empresa_factoring_proveedor?.razon_social ||
+            null;
+          const origPrev =
+            ch.origen_previo ||
+            extractTag(ch.observacion, "ORIG") ||
+            f.origen_previo ||
+            (factNombre ? "FACTORING" : "DEUDA_PROVEEDOR");
+          const esFact = origPrev === "FACTORING" || Boolean(factNombre);
+          const loteId = ch.canje_lote_id || extractTag(ch.observacion, "LOTE") || f.canje_lote_id || null;
+
+          const existing = map.get(key);
+          if (existing) {
+            existing.chequeIds.push(ch.id);
+            existing.montoCapital += cap;
+            existing.montoInteres += intr;
+            existing.montoTotal += tot;
+            if (!existing.canjeLoteId && loteId) existing.canjeLoteId = loteId;
+            if (!existing.factoringNombre && factNombre) {
+              existing.factoringNombre = factNombre;
+              existing.esFactoring = true;
+            }
+            existing._facMap.set(f.id, f.folio);
+          } else {
+            const _facMap = new Map<string, number>([[f.id, f.folio]]);
+            map.set(key, {
+              key,
+              chequeIds: [ch.id],
+              canjeLoteId: loteId,
+              numeroCheque: nro || String(f.folio),
+              bancoEmisor: banco,
+              fechaVencimiento: fecha,
+              createdAt: ch.created_at || f.created_at,
+              montoCapital: cap,
+              montoInteres: intr,
+              montoTotal: tot,
+              esFactoring: esFact,
+              factoringNombre: factNombre,
+              razonSocialProveedor: f.razon_social,
+              rutProveedor: f.rut_proveedor,
+              facturas: [],
+              primaryFacturaId: f.id,
+              _facMap,
+            });
+          }
+        }
+      } else {
+        const mods = [
+          f.estado,
+          (f as unknown as Record<string, unknown>).modalidad_pago as string | undefined,
+          (f as unknown as Record<string, unknown>).modalidad as string | undefined,
+        ];
+        const esCheque = mods.some((v) => v?.toUpperCase() === "CHEQUE");
+        const saldo = getSaldoPendienteFactura(f);
+        if (esCheque && saldo > 0 && f.estado !== "PAGADA") {
+          const nro = String(f.numero_cheque || f.folio).trim();
+          const banco = String(f.banco_emisor || "Banco").trim();
+          const fecha = String(f.fecha_vencimiento_cheque || f.fecha_vencimiento || "").slice(0, 10);
+          const key = `LEGACY-${f.id}`;
+          const factNombre =
+            f.factoring_nombre || f.empresa_factoring_proveedor?.razon_social || null;
+          map.set(key, {
+            key,
+            chequeIds: [],
+            canjeLoteId: f.canje_lote_id || null,
+            numeroCheque: nro,
+            bancoEmisor: banco,
+            fechaVencimiento: fecha,
+            createdAt: f.created_at,
+            montoCapital: saldo,
+            montoInteres: 0,
+            montoTotal: saldo,
+            esFactoring: Boolean(factNombre || f.origen_previo === "FACTORING"),
+            factoringNombre: factNombre,
+            razonSocialProveedor: f.razon_social,
+            rutProveedor: f.rut_proveedor,
+            facturas: [{ id: f.id, folio: f.folio }],
+            primaryFacturaId: f.id,
+            _facMap: new Map([[f.id, f.folio]]),
+          });
+        }
+      }
+    }
+
+    return Array.from(map.values())
+      .map(({ _facMap, ...rest }) => ({
+        ...rest,
+        facturas: Array.from(_facMap.entries())
+          .map(([id, folio]) => ({ id, folio }))
+          .sort((a, b) => a.folio - b.folio),
+      }))
+      .sort((a, b) => a.fechaVencimiento.localeCompare(b.fechaVencimiento));
+  }, [data]);
+
+  const filteredChequesConsolidados = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = chequesConsolidados.filter((c) => {
+      if (!q) return true;
+      return (
+        c.numeroCheque.toLowerCase().includes(q) ||
+        c.bancoEmisor.toLowerCase().includes(q) ||
+        c.razonSocialProveedor.toLowerCase().includes(q) ||
+        c.rutProveedor.toLowerCase().includes(q) ||
+        (c.factoringNombre || "").toLowerCase().includes(q) ||
+        c.facturas.some((f) => String(f.folio).includes(q))
+      );
+    });
+    if (sortVencimiento === "desc") {
+      return [...list].sort((a, b) => b.fechaVencimiento.localeCompare(a.fechaVencimiento));
+    }
+    if (sortVencimiento === "asc") {
+      return [...list].sort((a, b) => a.fechaVencimiento.localeCompare(b.fechaVencimiento));
+    }
+    return list;
+  }, [chequesConsolidados, search, sortVencimiento]);
+
   const facturasCheques = useMemo(() => {
     return data.filter((f) => {
       if (f.tipo_doc === 61) return false;
@@ -726,14 +882,14 @@ export function FacturasComprasTable({
       ];
       const esCheque = mods.some((v) => v?.toUpperCase() === "CHEQUE");
       const tieneCheques =
-        (f.cheques && f.cheques.length > 0) ||
+        (f.cheques && f.cheques.some((c) => c.estado === "EMITIDO")) ||
         Boolean(f.total_cheques_emitidos && f.total_cheques_emitidos > 0);
 
       return esCheque || tieneCheques;
     });
   }, [data]);
 
-  // 3. Facturas en Factoring: [f.estado, f.modalidad_pago, f.modalidad].some(v => v?.toUpperCase() === 'FACTORING')
+  // 3. Facturas en Factoring: excluye facturas ya documentadas con CHEQUE o PAGADA/NETEO_NC/COMPRA_TC
   const facturasFactoring = useMemo(() => {
     return data.filter((f) => {
       if (f.tipo_doc === 61) return false;
@@ -741,8 +897,20 @@ export function FacturasComprasTable({
         f.estado,
         (f as unknown as Record<string, unknown>).modalidad_pago as string | undefined,
         (f as unknown as Record<string, unknown>).modalidad as string | undefined,
-      ];
-      return mods.some((v) => v?.toUpperCase() === "FACTORING");
+      ].map((v) => v?.toUpperCase() || "");
+      const tieneChequeActivo = (f.cheques || []).some(
+        (c) => c.estado === "EMITIDO" || (c.estado as string) === "PENDIENTE"
+      );
+      if (
+        mods.includes("CHEQUE") ||
+        mods.includes("PAGADA") ||
+        mods.includes("NETEO_NC") ||
+        mods.includes("COMPRA_TC") ||
+        tieneChequeActivo
+      ) {
+        return false;
+      }
+      return mods.includes("FACTORING");
     });
   }, [data]);
 
@@ -856,6 +1024,20 @@ export function FacturasComprasTable({
 
   // Subtotal dinámico de la vista activa (reacciona en tiempo real a filtros y búsquedas)
   const subtotalInfo = useMemo(() => {
+    if (activeTab === "CHEQUES") {
+      const total = filteredChequesConsolidados.reduce((s, c) => s + c.montoTotal, 0);
+      const totalCapital = filteredChequesConsolidados.reduce((s, c) => s + c.montoCapital, 0);
+      const totalInteres = filteredChequesConsolidados.reduce((s, c) => s + c.montoInteres, 0);
+      const count = filteredChequesConsolidados.length;
+      const providers = Array.from(
+        new Set(
+          filteredChequesConsolidados
+            .map((c) => (c.esFactoring && c.factoringNombre ? c.factoringNombre : c.razonSocialProveedor))
+            .filter(Boolean)
+        )
+      ) as string[];
+      return { total, totalCapital, totalInteres, count, providers };
+    }
     if (activeTab === "FAC_NC") {
       if (subTabFacNc === "HISTORIAL_NETEOS") {
         const total = filteredNeteos.reduce((s, n) => s + Number(n.monto_neteado || 0), 0);
@@ -863,7 +1045,7 @@ export function FacturasComprasTable({
         const providers = Array.from(
           new Set(filteredNeteos.map((n) => n.razon_social?.trim()).filter(Boolean))
         ) as string[];
-        return { total, count, providers };
+        return { total, totalCapital: total, totalInteres: 0, count, providers };
       }
       const total = filteredFacNc.reduce(
         (s, item) => s + getSaldoPendienteFactura(item),
@@ -873,7 +1055,7 @@ export function FacturasComprasTable({
       const providers = Array.from(
         new Set(filteredFacNc.map((item) => item.razon_social?.trim()).filter(Boolean))
       ) as string[];
-      return { total, count, providers };
+      return { total, totalCapital: total, totalInteres: 0, count, providers };
     }
 
     const total = filteredCurrentTab.reduce(
@@ -884,8 +1066,8 @@ export function FacturasComprasTable({
     const providers = Array.from(
       new Set(filteredCurrentTab.map((item) => item.razon_social?.trim()).filter(Boolean))
     ) as string[];
-    return { total, count, providers };
-  }, [activeTab, subTabFacNc, filteredCurrentTab, filteredFacNc, filteredNeteos]);
+    return { total, totalCapital: total, totalInteres: 0, count, providers };
+  }, [activeTab, subTabFacNc, filteredChequesConsolidados, filteredCurrentTab, filteredFacNc, filteredNeteos]);
 
   return (
     <div className="space-y-6">
@@ -1064,7 +1246,7 @@ export function FacturasComprasTable({
             id: "CHEQUES",
             label: "Cheques",
             icon: Banknote,
-            count: facturasCheques.length,
+            count: chequesConsolidados.length,
           },
           {
             id: "FACTORING",
@@ -1227,59 +1409,343 @@ export function FacturasComprasTable({
         </div>
       </div>
 
-      {/* 3.1 Banner Prominente de Subtotal Dinámico por Filtro / Proveedor */}
-      {search.trim() !== "" && (
+      {/* 3.1 Banner Prominente de Subtotal Dinámico por Filtro / Proveedor / Cheques */}
+      {(search.trim() !== "" || activeTab === "CHEQUES") && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl border border-[#E05A10]/30 bg-gradient-to-r from-orange-50/90 via-amber-50/60 to-white shadow-xs animate-in fade-in slide-in-from-top-1 duration-150">
           <div className="flex items-center gap-3">
             <div className="h-10 w-10 rounded-lg bg-[#E05A10] flex items-center justify-center text-white shadow-xs shrink-0">
-              <Building2 className="h-5 w-5" />
+              {activeTab === "CHEQUES" ? (
+                <Banknote className="h-5 w-5" />
+              ) : (
+                <Building2 className="h-5 w-5" />
+              )}
             </div>
             <div>
               <div className="text-xs font-semibold uppercase tracking-wider text-orange-950 flex items-center gap-1.5 flex-wrap">
                 <span>
-                  {subtotalInfo.providers.length === 1
+                  {activeTab === "CHEQUES"
+                    ? "SUBTOTAL CHEQUES POR PAGAR"
+                    : subtotalInfo.providers.length === 1
                     ? `Subtotal Proveedor [${subtotalInfo.providers[0]}]`
                     : `Subtotal Filtrado [${search.trim()}]`}
                 </span>
-                {subtotalInfo.providers.length === 1 && (
+                {activeTab !== "CHEQUES" && subtotalInfo.providers.length === 1 && (
                   <span className="bg-orange-200/90 text-orange-950 text-[10px] px-2 py-0.5 rounded font-bold normal-case">
                     Proveedor Único
                   </span>
                 )}
               </div>
-              <div className="flex items-baseline gap-2.5 mt-0.5">
+              <div className="flex items-baseline gap-2.5 mt-0.5 flex-wrap">
                 <span className="text-2xl font-bold font-mono text-slate-900 tracking-tight">
                   {formatCLP(subtotalInfo.total)}
                 </span>
-                <span className="text-xs text-slate-600 font-medium">
-                  ({subtotalInfo.count} {subtotalInfo.count === 1 ? "factura" : "facturas"} en {getTabName(activeTab)})
-                </span>
+                {activeTab === "CHEQUES" ? (
+                  <span className="text-xs text-slate-700 font-medium">
+                    ({subtotalInfo.count} {subtotalInfo.count === 1 ? "cheque" : "cheques"} — Capital:{" "}
+                    <strong className="font-mono">{formatCLP(subtotalInfo.totalCapital)}</strong>
+                    {subtotalInfo.totalInteres > 0 && (
+                      <>
+                        {" "}
+                        + Intereses:{" "}
+                        <strong className="font-mono text-amber-700">
+                          {formatCLP(subtotalInfo.totalInteres)}
+                        </strong>
+                      </>
+                    )}
+                    )
+                  </span>
+                ) : (
+                  <span className="text-xs text-slate-600 font-medium">
+                    ({subtotalInfo.count} {subtotalInfo.count === 1 ? "factura" : "facturas"} en {getTabName(activeTab)})
+                  </span>
+                )}
               </div>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setSearch("")}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-orange-900 hover:text-white bg-white hover:bg-[#E05A10] border border-orange-300 hover:border-[#E05A10] rounded-lg transition-all shadow-xs self-start sm:self-center"
-            title="Limpiar búsqueda y mostrar todo"
-          >
-            <X className="h-3.5 w-3.5" />
-            <span>Limpiar Filtro</span>
-          </button>
+          {search.trim() !== "" && (
+            <button
+              type="button"
+              onClick={() => setSearch("")}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-orange-900 hover:text-white bg-white hover:bg-[#E05A10] border border-orange-300 hover:border-[#E05A10] rounded-lg transition-all shadow-xs self-start sm:self-center"
+              title="Limpiar búsqueda y mostrar todo"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>Limpiar Filtro</span>
+            </button>
+          )}
         </div>
       )}
 
       {/* 4. Contenido según Pestaña Activa */}
 
-      {/* === VISTA: FACTURAS (CARTERA, CHEQUES, FACTORING, CONFIRMING) === */}
-      {activeTab !== "FAC_NC" && (
+      {/* === VISTA DEDICADA: CHEQUES (1 FILA = 1 CHEQUE CONSOLIDADO POR PAGAR) === */}
+      {activeTab === "CHEQUES" && (
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+          <div className="overflow-x-auto">
+            <table className="min-w-[920px] lg:min-w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                  <th className="py-3 px-4">CHEQUE / BANCO</th>
+                  <th className="py-3 px-4">BENEFICIARIO / ORIGEN</th>
+                  <th className="py-3 px-4">FACTURAS ASOCIADAS</th>
+                  <th className="py-3 px-4">
+                    <button
+                      type="button"
+                      onClick={toggleSortVencimiento}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 -ml-1.5 uppercase tracking-wider transition-colors hover:bg-slate-200/70 hover:text-slate-900",
+                        sortVencimiento !== "none" && "bg-orange-50 text-[#E05A10]"
+                      )}
+                    >
+                      <span>EMISIÓN / VENCIMIENTO</span>
+                      {sortVencimiento === "asc" ? (
+                        <ArrowUp className="h-3.5 w-3.5 shrink-0" />
+                      ) : sortVencimiento === "desc" ? (
+                        <ArrowDown className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      )}
+                    </button>
+                  </th>
+                  <th className="py-3 px-4 text-right">DESGLOSE (CAP + INT)</th>
+                  <th className="py-3 px-4 text-right">MONTO POR PAGAR</th>
+                  <th className="py-3 px-4 text-center">ACCIONES</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredChequesConsolidados.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-12 text-center text-slate-400">
+                      <Banknote className="mx-auto h-8 w-8 text-slate-300 mb-2" />
+                      <p className="font-medium text-slate-600">
+                        {search.trim()
+                          ? `No hay cheques que coincidan con "${search.trim()}".`
+                          : getEmptyMessage("CHEQUES").title}
+                      </p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {getEmptyMessage("CHEQUES").subtitle}
+                      </p>
+                    </td>
+                  </tr>
+                ) : (
+                  paginateArray(
+                    filteredChequesConsolidados,
+                    currentPage,
+                    GLOBAL_PAGE_SIZE
+                  ).map((chk) => {
+                    const dueInfo = chk.fechaVencimiento
+                      ? calculateDueDateInfo(
+                          chk.createdAt.slice(0, 10),
+                          chk.fechaVencimiento
+                        )
+                      : null;
+                    return (
+                      <tr
+                        key={chk.key}
+                        className="hover:bg-slate-50/80 transition-colors"
+                      >
+                        {/* 1. CHEQUE / BANCO */}
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 border border-amber-200">
+                              CHEQUE
+                            </span>
+                            <span className="font-mono font-extrabold text-sm text-slate-900">
+                              #{chk.numeroCheque}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5 font-medium">
+                            {chk.bancoEmisor}
+                          </div>
+                        </td>
+
+                        {/* 2. BENEFICIARIO / ORIGEN */}
+                        <td className="py-3 px-4">
+                          {chk.esFactoring && chk.factoringNombre ? (
+                            <div>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-bold text-slate-900">
+                                  {chk.factoringNombre}
+                                </span>
+                                <span className="inline-flex items-center rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-bold text-purple-800 border border-purple-200">
+                                  Factoring
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                Origen: {chk.razonSocialProveedor} (
+                                <span className="font-mono">
+                                  {formatRutDisplay(chk.rutProveedor)}
+                                </span>
+                                )
+                              </div>
+                            </div>
+                          ) : (
+                            <div>
+                              <div className="font-bold text-slate-900">
+                                {chk.razonSocialProveedor}
+                              </div>
+                              <div className="text-[11px] text-slate-500 font-mono">
+                                {formatRutDisplay(chk.rutProveedor)}
+                              </div>
+                            </div>
+                          )}
+                        </td>
+
+                        {/* 3. FACTURAS ASOCIADAS */}
+                        <td className="py-3 px-4">
+                          <div className="flex flex-wrap gap-1 max-w-[210px]">
+                            {chk.facturas.map((fac) => (
+                              <span
+                                key={fac.id}
+                                className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono font-bold text-slate-700 border border-slate-200"
+                              >
+                                FAC #{fac.folio}
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+
+                        {/* 4. EMISIÓN / VENCIMIENTO */}
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <div className="text-[11px] text-slate-500">
+                            Emitido: {formatDateCL(chk.createdAt.slice(0, 10))}
+                          </div>
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            <span className="text-xs font-bold text-amber-800 font-mono">
+                              Se cobrará el: {formatDateCL(chk.fechaVencimiento)}
+                            </span>
+                            {dueInfo && (
+                              <span
+                                className={cn(
+                                  "rounded px-1.5 py-0.5 text-[10px] font-bold border",
+                                  dueInfo.diasRestantes < 0
+                                    ? "bg-red-50 text-red-700 border-red-200"
+                                    : dueInfo.diasRestantes <= 7
+                                    ? "bg-amber-50 text-amber-700 border-amber-200"
+                                    : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                )}
+                              >
+                                {dueInfo.diasRestantes}d
+                              </span>
+                            )}
+                          </div>
+                        </td>
+
+                        {/* 5. DESGLOSE (CAP + INT) */}
+                        <td className="py-3 px-4 text-right whitespace-nowrap font-mono">
+                          <div className="text-xs text-slate-700">
+                            Capital: <strong>{formatCLP(chk.montoCapital)}</strong>
+                          </div>
+                          {chk.montoInteres > 0 && (
+                            <div className="text-[11px] font-semibold text-amber-700">
+                              + Interés: {formatCLP(chk.montoInteres)}
+                            </div>
+                          )}
+                        </td>
+
+                        {/* 6. MONTO POR PAGAR */}
+                        <td className="py-3 px-4 text-right whitespace-nowrap font-mono">
+                          <span className="text-sm font-extrabold text-slate-900">
+                            {formatCLP(chk.montoTotal)}
+                          </span>
+                        </td>
+
+                        {/* 7. ACCIONES */}
+                        <td className="py-3 px-4 text-center whitespace-nowrap">
+                          {canManage ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedChequeForPago(chk)}
+                                className="inline-flex items-center gap-1 rounded-md bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 text-[11px] font-bold text-white shadow-2xs transition-colors"
+                              >
+                                <CheckCircle2 className="h-3 w-3" />
+                                Pagar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedChequeForProrroga(chk)}
+                                className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 px-2.5 py-1 text-[11px] font-bold text-amber-800 transition-colors"
+                              >
+                                <CalendarClock className="h-3 w-3" />
+                                Prorrogar
+                              </button>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  disabled={reversingChequeKey === chk.key}
+                                  onClick={() => {
+                                    if (chk.esFactoring && chk.factoringNombre) {
+                                      setChequeAReversar(chk);
+                                    } else {
+                                      const ok = window.confirm(
+                                        chk.canjeLoteId
+                                          ? `El Cheque #${chk.numeroCheque} forma parte de un Canje Agrupado.\n\n¿Confirmas REVERSAR todo el Canje y restaurar las facturas vinculadas a Cartera?`
+                                          : `¿Confirmas REVERSAR el Cheque #${chk.numeroCheque} por ${formatCLP(chk.montoTotal)}?`
+                                      );
+                                      if (!ok) return;
+                                      setReversingChequeKey(chk.key);
+                                      reversarChequeCompraAction({
+                                        facturaId: chk.primaryFacturaId,
+                                        chequeIds: chk.chequeIds,
+                                        reversarLote: Boolean(chk.canjeLoteId),
+                                        destinoReversa: "CARTERA",
+                                      })
+                                        .then((res) => {
+                                          if (!res.success) {
+                                            window.alert(res.error || "No se pudo reversar.");
+                                            return;
+                                          }
+                                          handleRefresh();
+                                        })
+                                        .finally(() => setReversingChequeKey(null));
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 hover:bg-rose-100 px-2.5 py-1 text-[11px] font-bold text-rose-700 transition-colors disabled:opacity-50"
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                  Reversar
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">Solo lectura</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2.5 text-xs">
+            <span className="text-slate-600">
+              Total cheques por pagar:{" "}
+              <strong className="text-slate-900">{filteredChequesConsolidados.length}</strong>
+            </span>
+            <span className="font-mono font-bold text-slate-900">
+              {formatCLP(subtotalInfo.total)}
+            </span>
+          </div>
+          <TablePagination
+            currentPage={currentPage}
+            totalItems={filteredChequesConsolidados.length}
+            pageSize={GLOBAL_PAGE_SIZE}
+            onPageChange={setCurrentPage}
+          />
+        </div>
+      )}
+
+      {/* === VISTA: FACTURAS (CARTERA, EMP_RELACIONADA, FACTORING, CONFIRMING) === */}
+      {activeTab !== "FAC_NC" && activeTab !== "CHEQUES" && (
         <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
           <div className="overflow-x-auto">
             <table className="min-w-[850px] lg:min-w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                  {activeTab === "CARTERA" && (
+                  {(activeTab === "CARTERA" || activeTab === "FACTORING") && (
                     <th className="py-3 pl-4 pr-2 w-10 text-center">
                       <input
                         type="checkbox"
@@ -1340,7 +1806,9 @@ export function FacturasComprasTable({
                 {filteredCurrentTab.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={activeTab === "CARTERA" ? 9 : 8}
+                      colSpan={
+                        activeTab === "CARTERA" || activeTab === "FACTORING" ? 9 : 8
+                      }
                       className="py-12 text-center text-slate-400"
                     >
                       <FileText className="mx-auto h-8 w-8 text-slate-300 mb-2" />
@@ -1367,8 +1835,7 @@ export function FacturasComprasTable({
                     // Cálculos de vencimiento (priorizar fecha de cheque cuando la modalidad es CHEQUE)
                     const esCheque =
                       factura.estado === "CHEQUE" ||
-                      factura.modalidad_pago === "CHEQUE" ||
-                      activeTab === "CHEQUES";
+                      factura.modalidad_pago === "CHEQUE";
                     const chequeActivo =
                       (factura.cheques || []).find(
                         (c) => c.estado !== "COBRADO" && c.estado !== "ANULADO"
@@ -1390,12 +1857,12 @@ export function FacturasComprasTable({
                         key={factura.id}
                         className={cn(
                           "hover:bg-slate-50/80 transition-colors group",
-                          activeTab === "CARTERA" &&
+                          (activeTab === "CARTERA" || activeTab === "FACTORING") &&
                             selectedFacturaIds.has(factura.id) &&
                             "bg-amber-50/50"
                         )}
                       >
-                        {activeTab === "CARTERA" && (
+                        {(activeTab === "CARTERA" || activeTab === "FACTORING") && (
                           <td className="py-3 pl-4 pr-2 text-center">
                             <input
                               type="checkbox"
@@ -1727,7 +2194,7 @@ export function FacturasComprasTable({
                                 <Banknote className="h-3 w-3" />
                                 <span>Pagar</span>
                               </button>
-                              {(activeTab === "CHEQUES" || factura.estado === "CHEQUE") && (
+                              {factura.estado === "CHEQUE" && (
                                 <button
                                   onClick={() => setSelectedFacturaForProrroga(factura)}
                                   className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 transition-colors shadow-xs"
@@ -1737,7 +2204,7 @@ export function FacturasComprasTable({
                                   <span>Prorrogar</span>
                                 </button>
                               )}
-                              {isAdmin && (activeTab === "CHEQUES" || factura.estado === "CHEQUE") && (
+                              {isAdmin && factura.estado === "CHEQUE" && (
                                 <button
                                   onClick={() => handleReversarCheque(factura)}
                                   disabled={reversingFacturaId === factura.id || isPending}
@@ -2143,6 +2610,10 @@ export function FacturasComprasTable({
                     estado: "CHEQUE",
                     modalidad: "CHEQUE",
                     modalidad_pago: "CHEQUE",
+                    origen_previo: result.origenPrevio,
+                    factoring_id: result.factoringId || fac.factoring_id || null,
+                    factoring_nombre:
+                      result.factoringNombre || fac.factoring_nombre || null,
                     numero_cheque: upd.numeroCheque,
                     banco_emisor: upd.bancoEmisor,
                     fecha_vencimiento_cheque: upd.fechaVencimientoCheque,
@@ -2168,19 +2639,30 @@ export function FacturasComprasTable({
               (s, t) => s + Number(t.monto_cheque || 0),
               0
             );
+            const chequesUnicosCount = new Set(
+              result.tramos.map((t) => `${t.numero_cheque}|${t.banco_emisor}|${t.fecha_vencimiento}`)
+            ).size;
             if (cubiertas > 0) {
               setKpis((prev) => ({
                 ...prev,
-                totalDeudaProveedor: Math.max(
-                  0,
-                  prev.totalDeudaProveedor - totalChequesMonto
-                ),
-                cantidadDeudaProveedor: Math.max(
-                  0,
-                  prev.cantidadDeudaProveedor - cubiertas
-                ),
+                totalDeudaProveedor:
+                  result.origenPrevio === "DEUDA_PROVEEDOR"
+                    ? Math.max(0, prev.totalDeudaProveedor - totalChequesMonto)
+                    : prev.totalDeudaProveedor,
+                cantidadDeudaProveedor:
+                  result.origenPrevio === "DEUDA_PROVEEDOR"
+                    ? Math.max(0, prev.cantidadDeudaProveedor - cubiertas)
+                    : prev.cantidadDeudaProveedor,
+                totalFactoring:
+                  result.origenPrevio === "FACTORING"
+                    ? Math.max(0, prev.totalFactoring - totalChequesMonto)
+                    : prev.totalFactoring,
+                cantidadFactoring:
+                  result.origenPrevio === "FACTORING"
+                    ? Math.max(0, prev.cantidadFactoring - cubiertas)
+                    : prev.cantidadFactoring,
                 totalCheque: prev.totalCheque + totalChequesMonto,
-                cantidadCheque: prev.cantidadCheque + cubiertas,
+                cantidadCheque: prev.cantidadCheque + chequesUnicosCount,
               }));
             }
           }
@@ -2191,9 +2673,168 @@ export function FacturasComprasTable({
           router.refresh();
         }}
         facturasIniciales={canjeLoteFacturas || []}
-        allPendingFacturas={facturasCartera}
+        allPendingFacturas={
+          activeTab === "FACTORING" ? facturasFactoring : facturasCartera
+        }
+        getSaldoPendiente={getSaldoPendienteFactura}
+        factoringProveedores={factoringProveedores}
+      />
+
+      {/* Modal para Ceder Facturas en Lote a Factoring */}
+      <CederFactoringLoteModal
+        isOpen={Boolean(cederFactoringFacturas && cederFactoringFacturas.length > 0)}
+        onClose={() => setCederFactoringFacturas(null)}
+        onSuccess={(res) => {
+          const idSet = new Set(res.facturaIds);
+          setData((prev) =>
+            prev.map((fac) =>
+              idSet.has(fac.id)
+                ? {
+                    ...fac,
+                    estado: "FACTORING",
+                    modalidad: "FACTORING",
+                    modalidad_pago: "FACTORING",
+                    factoring_id: res.factoringId,
+                    factoring_proveedor_id: res.factoringId,
+                    factoring_nombre: res.factoringNombre,
+                    fecha_vencimiento_factoring: res.fechaVencimientoFactoring,
+                    fecha_vencimiento:
+                      res.fechaVencimientoFactoring || fac.fecha_vencimiento,
+                  }
+                : fac
+            )
+          );
+          setSelectedFacturaIds(new Set());
+          setCederFactoringFacturas(null);
+          setCanjeSuccessToast(
+            `${res.facturaIds.length} factura(s) cedida(s) a ${res.factoringNombre}`
+          );
+          handleRefresh();
+          router.refresh();
+        }}
+        facturas={cederFactoringFacturas || []}
+        factoringProveedores={factoringProveedores}
         getSaldoPendiente={getSaldoPendienteFactura}
       />
+
+      {/* Modal para Pagar Cheque Individual */}
+      <PagarChequeIndividualModal
+        isOpen={Boolean(selectedChequeForPago)}
+        onClose={() => setSelectedChequeForPago(null)}
+        onSuccess={() => {
+          setSelectedChequeForPago(null);
+          setCanjeSuccessToast("Pago de cheque registrado exitosamente");
+          handleRefresh();
+          router.refresh();
+        }}
+        cheque={selectedChequeForPago}
+      />
+
+      {/* Modal de Reversa Segura para Cheques provenientes de Factoring (Solo ADMINISTRADOR) */}
+      {isAdmin && chequeAReversar && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs">
+          <div className="w-[95vw] max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-100 text-rose-600 shrink-0">
+                <RotateCcw className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Reversar Cheque #{chequeAReversar.numeroCheque}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {chequeAReversar.canjeLoteId
+                    ? "Este cheque pertenece a un Canje Agrupado vinculado a Factoring. Se reversará el lote completo de cheques no cobrados."
+                    : "Este cheque proviene de una cesión a Factoring."}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
+              <div>
+                Beneficiario:{" "}
+                <strong className="text-purple-800">
+                  {chequeAReversar.factoringNombre}
+                </strong>
+              </div>
+              <div>
+                Facturas:{" "}
+                <strong className="font-mono">
+                  {chequeAReversar.facturas.map((f) => `#${f.folio}`).join(", ")}
+                </strong>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={reversingChequeKey === chequeAReversar.key}
+                onClick={() => {
+                  const target = chequeAReversar;
+                  setChequeAReversar(null);
+                  setReversingChequeKey(target.key);
+                  reversarChequeCompraAction({
+                    facturaId: target.primaryFacturaId,
+                    chequeIds: target.chequeIds,
+                    reversarLote: Boolean(target.canjeLoteId),
+                    destinoReversa: "FACTORING",
+                  })
+                    .then((res) => {
+                      if (!res.success) {
+                        window.alert(res.error || "No se pudo reversar.");
+                        return;
+                      }
+                      setCanjeSuccessToast(
+                        `Facturas devueltas a Factoring (${target.factoringNombre})`
+                      );
+                      handleRefresh();
+                      router.refresh();
+                    })
+                    .finally(() => setReversingChequeKey(null));
+                }}
+                className="w-full rounded-lg bg-purple-600 hover:bg-purple-700 px-4 py-2 text-xs font-bold text-white transition-colors"
+              >
+                Devolver a Factoring ({chequeAReversar.factoringNombre})
+              </button>
+              <button
+                type="button"
+                disabled={reversingChequeKey === chequeAReversar.key}
+                onClick={() => {
+                  const target = chequeAReversar;
+                  setChequeAReversar(null);
+                  setReversingChequeKey(target.key);
+                  reversarChequeCompraAction({
+                    facturaId: target.primaryFacturaId,
+                    chequeIds: target.chequeIds,
+                    reversarLote: Boolean(target.canjeLoteId),
+                    destinoReversa: "CARTERA",
+                  })
+                    .then((res) => {
+                      if (!res.success) {
+                        window.alert(res.error || "No se pudo reversar.");
+                        return;
+                      }
+                      setCanjeSuccessToast("Facturas devueltas a Cartera (Deuda Proveedor)");
+                      handleRefresh();
+                      router.refresh();
+                    })
+                    .finally(() => setReversingChequeKey(null));
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-4 py-2 text-xs font-bold text-slate-700 transition-colors"
+              >
+                Devolver a Cartera (Deuda Proveedor)
+              </button>
+              <button
+                type="button"
+                onClick={() => setChequeAReversar(null)}
+                className="w-full rounded-lg px-4 py-1.5 text-xs font-semibold text-slate-500 hover:text-slate-700"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Toast flotante de confirmación */}
       {canjeSuccessToast && (
@@ -2213,52 +2854,98 @@ export function FacturasComprasTable({
         </div>
       )}
 
-      {/* Barra Flotante de Acción Masiva para Canje Agrupado en Cartera */}
-      {activeTab === "CARTERA" && selectedFacturaIds.size > 0 && (() => {
-        const selectedList = facturasCartera.filter((f) => selectedFacturaIds.has(f.id));
-        if (selectedList.length === 0) return null;
-        const sumaSaldos = selectedList.reduce(
-          (s, f) => s + getSaldoPendienteFactura(f),
-          0
-        );
-        const rutsSet = new Set(selectedList.map((f) => normalizeRut(f.rut_proveedor)));
-        const distintoProveedor = rutsSet.size > 1;
-        return (
-          <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[94vw] max-w-3xl rounded-2xl border border-slate-800 bg-slate-900 text-white px-4 py-3 shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="space-y-0.5">
-              <div className="text-xs font-bold">
-                {selectedList.length} factura{selectedList.length === 1 ? "" : "s"} seleccionada{selectedList.length === 1 ? "" : "s"} — Capital Total:{" "}
-                <span className="font-mono text-amber-300">
-                  $ {sumaSaldos.toLocaleString("es-CL")}
-                </span>
-              </div>
-              {distintoProveedor && (
-                <div className="text-[11px] text-amber-300 font-medium">
-                  Selecciona facturas de un mismo proveedor para documentar en lote
+      {/* Barra Flotante de Acción Masiva en Cartera y Factoring */}
+      {(activeTab === "CARTERA" || activeTab === "FACTORING") &&
+        selectedFacturaIds.size > 0 &&
+        (() => {
+          const sourceList =
+            activeTab === "FACTORING" ? facturasFactoring : facturasCartera;
+          const selectedList = sourceList.filter((f) =>
+            selectedFacturaIds.has(f.id)
+          );
+          if (selectedList.length === 0) return null;
+          const sumaSaldos = selectedList.reduce(
+            (s, f) => s + getSaldoPendienteFactura(f),
+            0
+          );
+          const rutsSet = new Set(
+            selectedList.map((f) => normalizeRut(f.rut_proveedor))
+          );
+          const factoringNamesSet = new Set(
+            selectedList
+              .map(
+                (f) =>
+                  f.factoring_nombre ||
+                  f.empresa_factoring_proveedor?.razon_social ||
+                  ""
+              )
+              .filter(Boolean)
+              .map((s) => s.toUpperCase())
+          );
+
+          const invalidoCartera = activeTab === "CARTERA" && rutsSet.size > 1;
+          const invalidoFactoring =
+            activeTab === "FACTORING" &&
+            factoringNamesSet.size > 1 &&
+            rutsSet.size > 1;
+          const isBlocked = invalidoCartera || invalidoFactoring;
+
+          return (
+            <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[95vw] max-w-4xl rounded-2xl border border-slate-800 bg-slate-900 text-white px-4 py-3 shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="text-xs font-bold">
+                  {selectedList.length} factura
+                  {selectedList.length === 1 ? "" : "s"} seleccionada
+                  {selectedList.length === 1 ? "" : "s"} — Capital Total:{" "}
+                  <span className="font-mono text-amber-300">
+                    $ {sumaSaldos.toLocaleString("es-CL")}
+                  </span>
                 </div>
-              )}
+                {invalidoCartera && (
+                  <div className="text-[11px] text-amber-300 font-medium">
+                    Selecciona facturas de un mismo proveedor para documentar o ceder en lote
+                  </div>
+                )}
+                {invalidoFactoring && (
+                  <div className="text-[11px] text-amber-300 font-medium">
+                    Selecciona facturas del mismo Factoring o del mismo proveedor
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedFacturaIds(new Set())}
+                  className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 transition-colors"
+                >
+                  Limpiar selección
+                </button>
+                {activeTab === "CARTERA" && (
+                  <button
+                    type="button"
+                    disabled={isBlocked}
+                    onClick={() => setCederFactoringFacturas(selectedList)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    Ceder a Factoring ({selectedList.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={isBlocked}
+                  onClick={() => setCanjeLoteFacturas(selectedList)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 px-3.5 py-1.5 text-xs font-bold text-slate-950 shadow-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <CreditCard className="h-3.5 w-3.5" />
+                  {activeTab === "FACTORING"
+                    ? `Documentar Factoring con Cheques (${selectedList.length})`
+                    : `Documentar con Cheques (${selectedList.length})`}
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setSelectedFacturaIds(new Set())}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 transition-colors"
-              >
-                Limpiar selección
-              </button>
-              <button
-                type="button"
-                disabled={distintoProveedor}
-                onClick={() => setCanjeLoteFacturas(selectedList)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 px-3.5 py-1.5 text-xs font-bold text-slate-950 shadow-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                <CreditCard className="h-3.5 w-3.5" />
-                Documentar con Cheques ({selectedList.length})
-              </button>
-            </div>
-          </div>
-        );
-      })()}
+          );
+        })()}
 
       {/* Modal para Registrar Pago Directo */}
       <RegistrarPagoCompraModal
@@ -2272,12 +2959,18 @@ export function FacturasComprasTable({
 
       {/* Modal para Prórroga de Cheques */}
       <ProrrogarChequeModal
-        isOpen={Boolean(selectedFacturaForProrroga)}
-        onClose={() => setSelectedFacturaForProrroga(null)}
+        isOpen={Boolean(selectedFacturaForProrroga || selectedChequeForProrroga)}
+        onClose={() => {
+          setSelectedFacturaForProrroga(null);
+          setSelectedChequeForProrroga(null);
+        }}
         onSuccess={() => {
+          setCanjeSuccessToast("Fecha de cobro del cheque prorrogada exitosamente");
           handleRefresh();
+          router.refresh();
         }}
         factura={selectedFacturaForProrroga}
+        chequeConsolidado={selectedChequeForProrroga}
       />
 
       {/* Modal Reporte Correo Facturas de Compras Pendientes (Solo ADMINISTRADOR) */}

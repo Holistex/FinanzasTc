@@ -227,6 +227,14 @@ export async function getHistoricoPagosComprasAction(params?: {
         }
 
         const rawRef = p.comprobante_ref ? String(p.comprobante_ref).trim() : "";
+        const beneficiarioPago = p.beneficiario_pago ? String(p.beneficiario_pago).trim() : "";
+        const razonOrig = String(p.razon_social || facRef?.razon_social || "");
+        const razonDisplay =
+          beneficiarioPago &&
+          razonOrig &&
+          beneficiarioPago.toUpperCase() !== razonOrig.toUpperCase()
+            ? `${beneficiarioPago} (Factoring · Orig: ${razonOrig})`
+            : beneficiarioPago || razonOrig;
         const esRefTcRedundante =
           rawRef.startsWith("TC-") || rawRef.toUpperCase() === "RENDICIÓN TC / CONTADO";
         const refLimpia = esRefTcRedundante
@@ -239,7 +247,7 @@ export async function getHistoricoPagosComprasAction(params?: {
           id: String(p.id || `pago-${facId || folioNum}`),
           factura_id: facId,
           rut_proveedor: String(p.rut_proveedor || facRef?.rut_proveedor || ""),
-          razon_social: String(p.razon_social || facRef?.razon_social || ""),
+          razon_social: razonDisplay,
           folio: folioNum,
           tipo_doc: Number(p.tipo_doc || facRef?.tipo_doc || 33),
           modalidad_pago: modalidadNorm,
@@ -264,11 +272,14 @@ export async function getHistoricoPagosComprasAction(params?: {
       for (const rawP of supaPagosFac || []) {
         const p = normalizarPagoSupa(rawP as Record<string, unknown>);
         if (!p) continue;
-        const groupKey = p.factura_id
-          ? `id:${p.factura_id}`
-          : p.folio > 0
-          ? `folio:${p.folio}`
-          : `row:${p.id}`;
+        const groupKey =
+          p.modalidad_pago === "CHEQUE"
+            ? `chk:${p.id}:${p.comprobante_ref || p.folio}`
+            : p.factura_id
+            ? `id:${p.factura_id}`
+            : p.folio > 0
+            ? `folio:${p.folio}`
+            : `row:${p.id}`;
         const existing = pagosFacAgrupados.get(groupKey);
         if (existing) {
           existing.monto_pagado += p.monto_pagado;
@@ -293,11 +304,14 @@ export async function getHistoricoPagosComprasAction(params?: {
         ) {
           continue;
         }
-        const groupKey = p.factura_id
-          ? `id:${p.factura_id}`
-          : p.folio > 0
-          ? `folio:${p.folio}`
-          : `row:${p.id}`;
+        const groupKey =
+          p.modalidad_pago === "CHEQUE"
+            ? `chk:${p.id}:${p.comprobante_ref || p.folio}`
+            : p.factura_id
+            ? `id:${p.factura_id}`
+            : p.folio > 0
+            ? `folio:${p.folio}`
+            : `row:${p.id}`;
         const existing = pagosComprasAgrupados.get(groupKey);
         if (existing) {
           existing.monto_pagado += p.monto_pagado;

@@ -482,9 +482,19 @@ export async function fetchFacturasComprasBrowser(): Promise<{
           : (r.modalidad as string) || (r.modalidad_pago as string) || estadoFinal,
       factoring_id: factId,
       factoring_proveedor_id: factId,
+      factoring_nombre: r.factoring_nombre
+        ? String(r.factoring_nombre)
+        : factId
+        ? factoringMap.get(factId)?.razon_social || null
+        : null,
+      fecha_vencimiento_factoring: r.fecha_vencimiento_factoring
+        ? String(r.fecha_vencimiento_factoring)
+        : null,
       empresa_factoring_proveedor: factId
         ? factoringMap.get(factId) || null
         : null,
+      origen_previo: r.origen_previo ? String(r.origen_previo) : null,
+      canje_lote_id: r.canje_lote_id ? String(r.canje_lote_id) : null,
       confirming_id: confId,
       empresa_confirming: confId ? confirmingMap.get(confId) || null : null,
       numero_cheque: r.numero_cheque ? String(r.numero_cheque) : null,
@@ -620,6 +630,8 @@ export async function fetchFacturasComprasBrowser(): Promise<{
   let cantidadCheque = 0;
   let facNcCount = 0;
 
+  const chequesActivosConsolidados = new Map<string, number>();
+
   for (const item of data) {
     const monto = Number(item.monto_total || 0);
     const saldo = Number(
@@ -637,9 +649,31 @@ export async function fetchFacturasComprasBrowser(): Promise<{
       v ? String(v).toUpperCase() : ""
     );
 
+    const activeCheques = (item.cheques || []).filter(
+      (c) => c.estado === "EMITIDO" || (c.estado as string) === "PENDIENTE"
+    );
+
     if (mods.includes("NETEO_NC")) {
       facNcCount += 1;
       totalNeteoNC += monto;
+    } else if (mods.includes("PAGADA") || mods.includes("COMPRA_TC")) {
+      // Ya saldada
+    } else if (
+      mods.includes("CHEQUE") ||
+      activeCheques.length > 0
+    ) {
+      if (activeCheques.length > 0) {
+        for (const ch of activeCheques) {
+          const key = `${String(ch.numero_cheque || "").trim().toUpperCase()}|${String(ch.banco_emisor || "").trim().toUpperCase()}|${String(ch.fecha_vencimiento || "").slice(0, 10)}`;
+          chequesActivosConsolidados.set(
+            key,
+            (chequesActivosConsolidados.get(key) || 0) + Number(ch.monto_cheque || 0)
+          );
+        }
+      } else {
+        const key = `LEGACY-${item.id}`;
+        chequesActivosConsolidados.set(key, saldo > 0 ? saldo : monto);
+      }
     } else if (mods.includes("FACTORING")) {
       totalFactoring += saldo > 0 ? saldo : monto;
       cantidadFactoring += 1;
@@ -647,22 +681,18 @@ export async function fetchFacturasComprasBrowser(): Promise<{
       totalConfirming += saldo > 0 ? saldo : monto;
       cantidadConfirming += 1;
     } else if (
-      mods.includes("CHEQUE") ||
-      Boolean(item.total_cheques_emitidos && item.total_cheques_emitidos > 0) ||
-      Boolean(item.cheques && item.cheques.length > 0)
-    ) {
-      totalCheque += item.total_cheques_emitidos || (saldo > 0 ? saldo : monto);
-      cantidadCheque += 1;
-    } else if (
       !esEmpresaRelacionada(item.rut_proveedor) &&
-      !mods.includes("PAGADA") &&
-      !mods.includes("COMPRA_TC") &&
       item.condicion_pago !== "CONTADO" &&
       saldo > 0
     ) {
       totalDeudaProveedor += saldo;
       cantidadDeudaProveedor += 1;
     }
+  }
+
+  cantidadCheque = chequesActivosConsolidados.size;
+  for (const m of chequesActivosConsolidados.values()) {
+    totalCheque += m;
   }
 
   return {

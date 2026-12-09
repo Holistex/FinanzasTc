@@ -140,11 +140,20 @@ export async function fetchHistoricoPagosComprasBrowser(): Promise<{
 
     if (facId) facturasIdRegistrados.add(facId);
 
+    const beneficiarioPago = p.beneficiario_pago ? String(p.beneficiario_pago).trim() : "";
+    const razonOrig = String(p.razon_social || facRef?.razon_social || "");
+    const razonDisplay =
+      beneficiarioPago &&
+      razonOrig &&
+      beneficiarioPago.toUpperCase() !== razonOrig.toUpperCase()
+        ? `${beneficiarioPago} (Factoring · Orig: ${razonOrig})`
+        : beneficiarioPago || razonOrig;
+
     rawPagos.push({
       id: pId || `pago-${facId || folioNum}-${rawPagos.length}`,
       factura_id: facId,
       rut_proveedor: String(p.rut_proveedor || facRef?.rut_proveedor || ""),
-      razon_social: String(p.razon_social || facRef?.razon_social || ""),
+      razon_social: razonDisplay,
       folio: folioNum,
       tipo_doc: Number(p.tipo_doc || facRef?.tipo_doc || 33),
       modalidad_pago: modalidadNorm,

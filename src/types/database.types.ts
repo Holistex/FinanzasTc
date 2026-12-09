@@ -73,6 +73,11 @@ export interface ChequeCompra {
   monto_cheque: number;
   monto_capital?: number | null;
   monto_interes?: number | null;
+  origen_previo?: string | null;
+  factoring_id?: string | null;
+  factoring_nombre?: string | null;
+  fecha_pago_real?: string | null;
+  pagado_por?: string | null;
   estado: EstadoChequeCompra;
   observacion?: string | null;
   created_at: string;
@@ -104,7 +109,11 @@ export interface FacturaCompra {
   modalidad?: string | null;
   factoring_id?: string | null;
   factoring_proveedor_id?: string | null;
+  factoring_nombre?: string | null;
+  fecha_vencimiento_factoring?: string | null;
   empresa_factoring_proveedor?: EmpresaFactoringProveedor | null;
+  origen_previo?: string | null;
+  canje_lote_id?: string | null;
   confirming_id?: string | null;
   empresa_confirming?: EmpresaConfirming | null;
   numero_cheque?: string | null;
