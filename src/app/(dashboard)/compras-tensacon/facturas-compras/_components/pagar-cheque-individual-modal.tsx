@@ -86,7 +86,108 @@ export function PagarChequeIndividualModal({
           session.user?.email ||
           "Sistema";
 
-        // Paso A: Marcar todos los tramos del cheque físico como COBRADO
+        // Paso A (Atómico): Verificar duplicado e insertar PRIMERO en pagos_facturas_compras con modalidad: "CHEQUE"
+        const compRef = `Cheque #${cheque.numeroCheque} (${cheque.bancoEmisor})`;
+        const { data: dupRows } = await supabaseBrowser
+          .from("pagos_facturas_compras")
+          .select("id")
+          .eq("comprobante_ref", compRef)
+          .limit(1);
+
+        if (dupRows && dupRows.length > 0) {
+          setErrorMsg(`Ya existe un pago registrado para ${compRef}.`);
+          return;
+        }
+
+        const foliosLista = cheque.facturas.map((f) => f.folio);
+        const foliosStr = foliosLista.join(", ");
+        const facturasDetalle = cheque.facturas.map((f) => ({
+          folio: f.folio,
+          factura_id: f.id,
+          monto_capital: f.montoCapital,
+          monto_interes: f.montoInteres,
+          monto_total: f.montoTotal,
+        }));
+        const beneficiarioPago =
+          cheque.esFactoring && cheque.factoringNombre
+            ? cheque.factoringNombre
+            : cheque.razonSocialProveedor;
+        const obsFinal =
+          observacion.trim() ||
+          `Cheque #${cheque.numeroCheque} cobrado — ${cheque.facturas.length} factura(s): FAC #${foliosLista.join(", #")}`;
+
+        const pagoPayloadFull: Record<string, unknown> = {
+          id: crypto.randomUUID(),
+          factura_id: cheque.primaryFacturaId,
+          facturas_ids: cheque.facturas.map((f) => f.id),
+          folios_asociados: foliosStr,
+          facturas_detalle: facturasDetalle,
+          monto_pago: cheque.montoTotal,
+          monto_capital: cheque.montoCapital,
+          monto_interes: cheque.montoInteres,
+          fecha_pago: fechaPagoReal,
+          modalidad: "CHEQUE",
+          numero_cheque: cheque.numeroCheque,
+          banco_emisor: cheque.bancoEmisor,
+          beneficiario_pago: beneficiarioPago,
+          comprobante_ref: compRef,
+          observacion: obsFinal,
+          usuario_nombre: usuarioNombre,
+          pagado_por: usuarioNombre,
+          created_at: nowIso,
+        };
+
+        let pagoErrMsg: string | null = null;
+        const { error: errPago1 } = await supabaseBrowser
+          .from("pagos_facturas_compras")
+          .insert(pagoPayloadFull);
+
+        if (errPago1) {
+          const pagoCompat: Record<string, unknown> = {
+            id: pagoPayloadFull.id,
+            factura_id: cheque.primaryFacturaId,
+            monto_pago: cheque.montoTotal,
+            monto_capital: cheque.montoCapital,
+            monto_interes: cheque.montoInteres,
+            fecha_pago: fechaPagoReal,
+            modalidad: "CHEQUE",
+            numero_cheque: cheque.numeroCheque,
+            banco_emisor: cheque.bancoEmisor,
+            beneficiario_pago: beneficiarioPago,
+            comprobante_ref: compRef,
+            observacion: obsFinal,
+            pagado_por: usuarioNombre,
+            created_at: nowIso,
+          };
+          const retryPago1 = await supabaseBrowser
+            .from("pagos_facturas_compras")
+            .insert(pagoCompat);
+          if (retryPago1.error) {
+            const pagoMinimal = {
+              id: pagoPayloadFull.id,
+              factura_id: cheque.primaryFacturaId,
+              monto_pago: cheque.montoTotal,
+              fecha_pago: fechaPagoReal,
+              modalidad: "CHEQUE",
+              comprobante_ref: compRef,
+              observacion: obsFinal,
+              created_at: nowIso,
+            };
+            const retryMin = await supabaseBrowser
+              .from("pagos_facturas_compras")
+              .insert(pagoMinimal);
+            if (retryMin.error) {
+              pagoErrMsg = retryMin.error.message;
+            }
+          }
+        }
+
+        if (pagoErrMsg) {
+          setErrorMsg(`No se pudo registrar el pago en histórico: ${pagoErrMsg}`);
+          return;
+        }
+
+        // Paso B: Solo si pagos_facturas_compras fue exitoso, marcar tramos en cheques_compras como COBRADO
         const { error: errChk } = await supabaseBrowser
           .from("cheques_compras")
           .update({
@@ -106,12 +207,12 @@ export function PagarChequeIndividualModal({
             })
             .in("id", cheque.chequeIds);
           if (retryChk.error) {
-            setErrorMsg(`Error al cobrar cheque: ${retryChk.error.message}`);
+            setErrorMsg(`Pago registrado, pero falló actualizar cheque: ${retryChk.error.message}`);
             return;
           }
         }
 
-        // Paso B: Evaluar cada factura involucrada
+        // Paso C: Evaluar cada factura involucrada
         const chequeIdsSet = new Set(cheque.chequeIds);
         for (const fac of cheque.facturas) {
           const { data: remRows } = await supabaseBrowser
@@ -187,89 +288,6 @@ export function PagarChequeIndividualModal({
                 .from("facturas_compras")
                 .update(partUpd)
                 .eq("id", fac.id);
-            }
-          }
-        }
-
-        // Paso C: Insertar 1 registro bancario consolidado en pagos_facturas_compras
-        const foliosLista = cheque.facturas.map((f) => f.folio);
-        const foliosStr = foliosLista.join(", ");
-        const facturasDetalle = cheque.facturas.map((f) => ({
-          folio: f.folio,
-          factura_id: f.id,
-          monto_capital: f.montoCapital,
-          monto_interes: f.montoInteres,
-          monto_total: f.montoTotal,
-        }));
-        const beneficiarioPago =
-          cheque.esFactoring && cheque.factoringNombre
-            ? cheque.factoringNombre
-            : cheque.razonSocialProveedor;
-        const obsFinal =
-          observacion.trim() ||
-          `Cheque #${cheque.numeroCheque} cobrado — ${cheque.facturas.length} factura(s): FAC #${foliosLista.join(", #")}`;
-
-        const pagoPayloadFull: Record<string, unknown> = {
-          id: crypto.randomUUID(),
-          factura_id: cheque.primaryFacturaId,
-          facturas_ids: cheque.facturas.map((f) => f.id),
-          folios_asociados: foliosStr,
-          facturas_detalle: facturasDetalle,
-          monto_pago: cheque.montoTotal,
-          monto_capital: cheque.montoCapital,
-          monto_interes: cheque.montoInteres,
-          fecha_pago: fechaPagoReal,
-          modalidad: "CHEQUE",
-          numero_cheque: cheque.numeroCheque,
-          banco_emisor: cheque.bancoEmisor,
-          beneficiario_pago: beneficiarioPago,
-          comprobante_ref: `Cheque #${cheque.numeroCheque} (${cheque.bancoEmisor})`,
-          observacion: obsFinal,
-          usuario_nombre: usuarioNombre,
-          pagado_por: usuarioNombre,
-          created_at: nowIso,
-        };
-
-        const { error: errPago1 } = await supabaseBrowser
-          .from("pagos_facturas_compras")
-          .insert(pagoPayloadFull);
-
-        if (errPago1) {
-          const pagoCompat: Record<string, unknown> = {
-            id: pagoPayloadFull.id,
-            factura_id: cheque.primaryFacturaId,
-            monto_pago: cheque.montoTotal,
-            monto_capital: cheque.montoCapital,
-            monto_interes: cheque.montoInteres,
-            fecha_pago: fechaPagoReal,
-            modalidad: "CHEQUE",
-            numero_cheque: cheque.numeroCheque,
-            banco_emisor: cheque.bancoEmisor,
-            beneficiario_pago: beneficiarioPago,
-            comprobante_ref: `Cheque #${cheque.numeroCheque} (${cheque.bancoEmisor})`,
-            observacion: obsFinal,
-            pagado_por: usuarioNombre,
-            created_at: nowIso,
-          };
-          const retryPago1 = await supabaseBrowser
-            .from("pagos_facturas_compras")
-            .insert(pagoCompat);
-          if (retryPago1.error) {
-            const pagoMinimal = {
-              id: pagoPayloadFull.id,
-              factura_id: cheque.primaryFacturaId,
-              monto_pago: cheque.montoTotal,
-              fecha_pago: fechaPagoReal,
-              comprobante_ref: `Cheque #${cheque.numeroCheque} (${cheque.bancoEmisor})`,
-              observacion: obsFinal,
-              created_at: nowIso,
-            };
-            const retryMin = await supabaseBrowser
-              .from("pagos_facturas_compras")
-              .insert(pagoMinimal);
-            if (retryMin.error) {
-              setErrorMsg(`Cheque cobrado, pero falló registrar en histórico: ${retryMin.error.message}`);
-              return;
             }
           }
         }
