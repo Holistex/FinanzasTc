@@ -664,7 +664,13 @@ export async function fetchFacturasComprasBrowser(): Promise<{
     ) {
       if (activeCheques.length > 0) {
         for (const ch of activeCheques) {
-          const key = `${String(ch.numero_cheque || "").trim().toUpperCase()}|${String(ch.banco_emisor || "").trim().toUpperCase()}|${String(ch.fecha_vencimiento || "").slice(0, 10)}`;
+          const holder = String(
+            ch.factoring_nombre || item.factoring_nombre || item.rut_proveedor || ""
+          )
+            .replace(/\./g, "")
+            .trim()
+            .toUpperCase();
+          const key = `${String(ch.numero_cheque || "").trim().toUpperCase()}__${holder}`;
           chequesActivosConsolidados.set(
             key,
             (chequesActivosConsolidados.get(key) || 0) + Number(ch.monto_cheque || 0)

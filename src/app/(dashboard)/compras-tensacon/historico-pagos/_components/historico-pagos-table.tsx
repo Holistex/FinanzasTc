@@ -87,6 +87,7 @@ export function HistoricoPagosTable({
   const [sortAsc, setSortAsc] = useState<boolean>(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [activeTab, setActiveTab] = useState<"DETALLE" | "ANALISIS">("DETALLE");
+  const [expandedPagoIds, setExpandedPagoIds] = useState<Set<string>>(new Set());
 
   const handleConfirmReverse = async () => {
     if (!pagoToReverse || !esAdministrador) return;
@@ -222,6 +223,8 @@ export function HistoricoPagosTable({
         item.rut_proveedor.toLowerCase().includes(term) ||
         item.folio.toString().includes(term) ||
         gestor.includes(term) ||
+        (item.numero_cheque && item.numero_cheque.toLowerCase().includes(term)) ||
+        (item.folios_asociados && item.folios_asociados.toLowerCase().includes(term)) ||
         (item.observacion && item.observacion.toLowerCase().includes(term)) ||
         (item.comprobante_ref && item.comprobante_ref.toLowerCase().includes(term));
 
@@ -672,19 +675,108 @@ export function HistoricoPagosTable({
 
                       {/* FOLIO / DTE */}
                       <td className="px-4 py-3">
-                        <div className="flex items-center gap-1.5">
-                          <FileText className="h-3.5 w-3.5 text-slate-400" />
-                          <span className="font-mono font-semibold text-slate-800">
-                            #{pago.folio}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          {pago.tipo_doc === 33
-                            ? "Factura Electrónica (33)"
-                            : pago.tipo_doc === 34
-                            ? "Factura Exenta (34)"
-                            : `DTE ${pago.tipo_doc}`}
-                        </div>
+                        {(() => {
+                          const detalleList =
+                            pago.facturas_detalle && pago.facturas_detalle.length > 0
+                              ? pago.facturas_detalle
+                              : pago.folios_asociados
+                              ? pago.folios_asociados
+                                  .split(",")
+                                  .map((s) => Number(s.trim()))
+                                  .filter((n) => n > 0)
+                                  .map((folio) => ({
+                                    folio,
+                                    factura_id: String(folio),
+                                    monto_capital: 0,
+                                    monto_interes: 0,
+                                    monto_total: 0,
+                                  }))
+                              : [];
+                          const isMulti = detalleList.length > 1;
+                          const isExpanded = expandedPagoIds.has(pago.id);
+                          const visibleList =
+                            detalleList.length <= 2 || isExpanded
+                              ? detalleList
+                              : detalleList.slice(0, 2);
+
+                          if (isMulti) {
+                            return (
+                              <div className="space-y-1 max-w-[230px]">
+                                <div className="flex items-center gap-1.5">
+                                  <FileText className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                                  <span className="font-mono font-bold text-slate-900">
+                                    {pago.numero_cheque
+                                      ? `Cheque #${pago.numero_cheque}`
+                                      : `#${pago.folio}`}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap gap-1">
+                                  {visibleList.map((d) => (
+                                    <span
+                                      key={d.factura_id}
+                                      className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-slate-700 border border-slate-200"
+                                    >
+                                      FAC #{d.folio}
+                                    </span>
+                                  ))}
+                                  {detalleList.length > 2 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setExpandedPagoIds((prev) => {
+                                          const next = new Set(prev);
+                                          if (next.has(pago.id)) next.delete(pago.id);
+                                          else next.add(pago.id);
+                                          return next;
+                                        });
+                                      }}
+                                      className="inline-flex items-center rounded bg-sky-50 hover:bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 border border-sky-200 cursor-pointer"
+                                    >
+                                      {isExpanded
+                                        ? "Ocultar"
+                                        : `+${detalleList.length - 2} facturas`}
+                                    </button>
+                                  )}
+                                </div>
+                                {isExpanded && (
+                                  <div className="rounded border border-slate-200 bg-slate-50 p-1.5 text-[10px] space-y-0.5 max-h-28 overflow-y-auto">
+                                    {detalleList.map((d) => (
+                                      <div
+                                        key={d.factura_id}
+                                        className="flex items-center justify-between gap-2 font-mono"
+                                      >
+                                        <span>FAC #{d.folio}</span>
+                                        {d.monto_total > 0 && (
+                                          <span className="font-semibold">
+                                            {formatCLP(d.monto_total)}
+                                          </span>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <>
+                              <div className="flex items-center gap-1.5">
+                                <FileText className="h-3.5 w-3.5 text-slate-400" />
+                                <span className="font-mono font-semibold text-slate-800">
+                                  #{pago.folio}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                {pago.tipo_doc === 33
+                                  ? "Factura Electrónica (33)"
+                                  : pago.tipo_doc === 34
+                                  ? "Factura Exenta (34)"
+                                  : `DTE ${pago.tipo_doc}`}
+                              </div>
+                            </>
+                          );
+                        })()}
                       </td>
 
                       {/* MODALIDAD PAGO */}

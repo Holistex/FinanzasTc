@@ -550,9 +550,21 @@ export type ModalidadPagoCompra =
   | "COMPRA_TC"
   | "EFECTIVO";
 
+export interface PagoCompraFacturaDetalle {
+  folio: number;
+  factura_id: string;
+  monto_capital: number;
+  monto_interes: number;
+  monto_total: number;
+}
+
 export interface PagoCompraHistorico {
   id: string;
   factura_id?: string;
+  facturas_ids?: string[] | null;
+  folios_asociados?: string | null;
+  facturas_detalle?: PagoCompraFacturaDetalle[] | null;
+  numero_cheque?: string | null;
   rut_proveedor: string;
   razon_social: string;
   folio: number;

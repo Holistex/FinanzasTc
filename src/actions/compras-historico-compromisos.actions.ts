@@ -246,6 +246,14 @@ export async function getHistoricoPagosComprasAction(params?: {
         return {
           id: String(p.id || `pago-${facId || folioNum}`),
           factura_id: facId,
+          facturas_ids: Array.isArray(p.facturas_ids)
+            ? (p.facturas_ids as unknown[]).map(String)
+            : null,
+          folios_asociados: p.folios_asociados ? String(p.folios_asociados) : null,
+          facturas_detalle: Array.isArray(p.facturas_detalle)
+            ? (p.facturas_detalle as PagoCompraHistorico["facturas_detalle"])
+            : null,
+          numero_cheque: p.numero_cheque ? String(p.numero_cheque) : null,
           rut_proveedor: String(p.rut_proveedor || facRef?.rut_proveedor || ""),
           razon_social: razonDisplay,
           folio: folioNum,
@@ -291,6 +299,15 @@ export async function getHistoricoPagosComprasAction(params?: {
         rawPagos.unshift(p);
         if (p.folio > 0) foliosRegistrados.add(p.folio);
         if (p.factura_id) facturasIdRegistrados.add(p.factura_id);
+        if (p.facturas_ids) {
+          for (const fid of p.facturas_ids) facturasIdRegistrados.add(fid);
+        }
+        if (p.folios_asociados) {
+          for (const fStr of p.folios_asociados.split(",")) {
+            const fn = Number(fStr.trim());
+            if (fn > 0) foliosRegistrados.add(fn);
+          }
+        }
       }
 
       // 3.2 Consolidar pagos_compras (sumando múltiples abonos si la factura no vino de pagos_facturas_compras)

@@ -16,6 +16,8 @@ import {
   prorrogarChequeCompraAction,
   prorrogarChequeIndividualAction,
 } from "@/actions/facturas-compras.actions";
+import { waitForAuthenticatedSession } from "@/lib/fetchAllAuthenticated";
+import { supabaseBrowser } from "@/lib/supabaseBrowser";
 import { ChequeConsolidadoItem } from "./pagar-cheque-individual-modal";
 import { formatCLP, formatRutDisplay, formatDateCL } from "@/lib/utils";
 
@@ -91,6 +93,26 @@ export function ProrrogarChequeModal({
 
     setIsSubmitting(true);
     try {
+      if (chequeConsolidado && chequeConsolidado.chequeIds.length > 0) {
+        const session = await waitForAuthenticatedSession();
+        if (session?.access_token) {
+          const { error: errUpd } = await supabaseBrowser
+            .from("cheques_compras")
+            .update({
+              fecha_vencimiento: nuevaFecha,
+              updated_at: new Date().toISOString(),
+            })
+            .in("id", chequeConsolidado.chequeIds);
+          if (errUpd) {
+            setErrorMessage(`Error al prorrogar cheque: ${errUpd.message}`);
+            return;
+          }
+          onSuccess();
+          onClose();
+          return;
+        }
+      }
+
       const res = chequeConsolidado
         ? await prorrogarChequeIndividualAction({
             chequeIds: chequeConsolidado.chequeIds,

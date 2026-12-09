@@ -10,6 +10,8 @@ import {
   X,
 } from "lucide-react";
 import { pagarChequeIndividualAction } from "@/actions/facturas-compras.actions";
+import { waitForAuthenticatedSession } from "@/lib/fetchAllAuthenticated";
+import { supabaseBrowser } from "@/lib/supabaseBrowser";
 import { formatCLP, formatDateCL, getTodayDateCL } from "@/lib/utils";
 
 export interface ChequeConsolidadoItem {
@@ -27,7 +29,13 @@ export interface ChequeConsolidadoItem {
   factoringNombre: string | null;
   razonSocialProveedor: string;
   rutProveedor: string;
-  facturas: Array<{ id: string; folio: number }>;
+  facturas: Array<{
+    id: string;
+    folio: number;
+    montoCapital: number;
+    montoInteres: number;
+    montoTotal: number;
+  }>;
   primaryFacturaId: string;
 }
 
@@ -69,6 +77,208 @@ export function PagarChequeIndividualModal({
 
     setIsSubmitting(true);
     try {
+      const session = await waitForAuthenticatedSession();
+
+      if (session?.access_token && cheque.chequeIds.length > 0) {
+        const nowIso = new Date().toISOString();
+        const usuarioNombre =
+          session.user?.user_metadata?.nombre ||
+          session.user?.email ||
+          "Sistema";
+
+        // Paso A: Marcar todos los tramos del cheque físico como COBRADO
+        const { error: errChk } = await supabaseBrowser
+          .from("cheques_compras")
+          .update({
+            estado: "COBRADO",
+            fecha_pago_real: fechaPagoReal,
+            pagado_por: usuarioNombre,
+            updated_at: nowIso,
+          })
+          .in("id", cheque.chequeIds);
+
+        if (errChk) {
+          const retryChk = await supabaseBrowser
+            .from("cheques_compras")
+            .update({
+              estado: "COBRADO",
+              updated_at: nowIso,
+            })
+            .in("id", cheque.chequeIds);
+          if (retryChk.error) {
+            setErrorMsg(`Error al cobrar cheque: ${retryChk.error.message}`);
+            return;
+          }
+        }
+
+        // Paso B: Evaluar cada factura involucrada
+        const chequeIdsSet = new Set(cheque.chequeIds);
+        for (const fac of cheque.facturas) {
+          const { data: remRows } = await supabaseBrowser
+            .from("cheques_compras")
+            .select("id, monto_capital, monto_cheque, fecha_vencimiento, estado")
+            .eq("factura_id", fac.id)
+            .in("estado", ["EMITIDO", "PENDIENTE"]);
+
+          const remaining = (remRows || []).filter(
+            (r) => !chequeIdsSet.has(String((r as Record<string, unknown>).id))
+          );
+
+          if (remaining.length === 0) {
+            const fullUpd: Record<string, unknown> = {
+              estado: "PAGADA",
+              modalidad: "CHEQUE",
+              modalidad_pago: "CHEQUE",
+              saldo_pendiente: 0,
+              monto_saldo: 0,
+              deuda_proveedor: 0,
+              fecha_pago_real: fechaPagoReal,
+              pagado_por: usuarioNombre,
+              updated_at: nowIso,
+            };
+            const { error: errFac } = await supabaseBrowser
+              .from("facturas_compras")
+              .update(fullUpd)
+              .eq("id", fac.id);
+            if (errFac) {
+              delete fullUpd.modalidad;
+              delete fullUpd.saldo_pendiente;
+              delete fullUpd.deuda_proveedor;
+              delete fullUpd.fecha_pago_real;
+              await supabaseBrowser
+                .from("facturas_compras")
+                .update(fullUpd)
+                .eq("id", fac.id);
+            }
+          } else {
+            const nextFecha = remaining
+              .map((r) => String((r as Record<string, unknown>).fecha_vencimiento || ""))
+              .filter(Boolean)
+              .sort()[0];
+            const saldoRestante = remaining.reduce(
+              (s, r) =>
+                s +
+                Math.round(
+                  Number(
+                    (r as Record<string, unknown>).monto_capital ??
+                      (r as Record<string, unknown>).monto_cheque ??
+                      0
+                  )
+                ),
+              0
+            );
+            const partUpd: Record<string, unknown> = {
+              estado: "CHEQUE",
+              saldo_pendiente: saldoRestante,
+              monto_saldo: saldoRestante,
+              updated_at: nowIso,
+            };
+            if (nextFecha) {
+              partUpd.fecha_vencimiento_cheque = nextFecha;
+              partUpd.fecha_vencimiento = nextFecha;
+            }
+            const { error: errPart } = await supabaseBrowser
+              .from("facturas_compras")
+              .update(partUpd)
+              .eq("id", fac.id);
+            if (errPart) {
+              delete partUpd.saldo_pendiente;
+              await supabaseBrowser
+                .from("facturas_compras")
+                .update(partUpd)
+                .eq("id", fac.id);
+            }
+          }
+        }
+
+        // Paso C: Insertar 1 registro bancario consolidado en pagos_facturas_compras
+        const foliosLista = cheque.facturas.map((f) => f.folio);
+        const foliosStr = foliosLista.join(", ");
+        const facturasDetalle = cheque.facturas.map((f) => ({
+          folio: f.folio,
+          factura_id: f.id,
+          monto_capital: f.montoCapital,
+          monto_interes: f.montoInteres,
+          monto_total: f.montoTotal,
+        }));
+        const beneficiarioPago =
+          cheque.esFactoring && cheque.factoringNombre
+            ? cheque.factoringNombre
+            : cheque.razonSocialProveedor;
+        const obsFinal =
+          observacion.trim() ||
+          `Cheque #${cheque.numeroCheque} cobrado — ${cheque.facturas.length} factura(s): FAC #${foliosLista.join(", #")}`;
+
+        const pagoPayloadFull: Record<string, unknown> = {
+          id: crypto.randomUUID(),
+          factura_id: cheque.primaryFacturaId,
+          facturas_ids: cheque.facturas.map((f) => f.id),
+          folios_asociados: foliosStr,
+          facturas_detalle: facturasDetalle,
+          monto_pago: cheque.montoTotal,
+          monto_capital: cheque.montoCapital,
+          monto_interes: cheque.montoInteres,
+          fecha_pago: fechaPagoReal,
+          modalidad: "CHEQUE",
+          numero_cheque: cheque.numeroCheque,
+          banco_emisor: cheque.bancoEmisor,
+          beneficiario_pago: beneficiarioPago,
+          comprobante_ref: `Cheque #${cheque.numeroCheque} (${cheque.bancoEmisor})`,
+          observacion: obsFinal,
+          usuario_nombre: usuarioNombre,
+          pagado_por: usuarioNombre,
+          created_at: nowIso,
+        };
+
+        const { error: errPago1 } = await supabaseBrowser
+          .from("pagos_facturas_compras")
+          .insert(pagoPayloadFull);
+
+        if (errPago1) {
+          const pagoCompat: Record<string, unknown> = {
+            id: pagoPayloadFull.id,
+            factura_id: cheque.primaryFacturaId,
+            monto_pago: cheque.montoTotal,
+            monto_capital: cheque.montoCapital,
+            monto_interes: cheque.montoInteres,
+            fecha_pago: fechaPagoReal,
+            modalidad: "CHEQUE",
+            numero_cheque: cheque.numeroCheque,
+            banco_emisor: cheque.bancoEmisor,
+            beneficiario_pago: beneficiarioPago,
+            comprobante_ref: `Cheque #${cheque.numeroCheque} (${cheque.bancoEmisor})`,
+            observacion: obsFinal,
+            pagado_por: usuarioNombre,
+            created_at: nowIso,
+          };
+          const retryPago1 = await supabaseBrowser
+            .from("pagos_facturas_compras")
+            .insert(pagoCompat);
+          if (retryPago1.error) {
+            const pagoMinimal = {
+              id: pagoPayloadFull.id,
+              factura_id: cheque.primaryFacturaId,
+              monto_pago: cheque.montoTotal,
+              fecha_pago: fechaPagoReal,
+              comprobante_ref: `Cheque #${cheque.numeroCheque} (${cheque.bancoEmisor})`,
+              observacion: obsFinal,
+              created_at: nowIso,
+            };
+            const retryMin = await supabaseBrowser
+              .from("pagos_facturas_compras")
+              .insert(pagoMinimal);
+            if (retryMin.error) {
+              setErrorMsg(`Cheque cobrado, pero falló registrar en histórico: ${retryMin.error.message}`);
+              return;
+            }
+          }
+        }
+
+        onSuccess();
+        onClose();
+        return;
+      }
+
       const res = await pagarChequeIndividualAction({
         chequeIds: cheque.chequeIds,
         numeroCheque: cheque.numeroCheque,
@@ -122,8 +332,14 @@ export function PagarChequeIndividualModal({
         <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2 text-xs">
             <div className="flex items-center justify-between">
+              <span className="text-slate-500">Documento a Pagar:</span>
+              <strong className="font-mono text-slate-900">
+                Cheque #{cheque.numeroCheque} — {cheque.bancoEmisor}
+              </strong>
+            </div>
+            <div className="flex items-center justify-between">
               <span className="text-slate-500">Beneficiario:</span>
-              <strong className="text-slate-900">
+              <strong className="text-slate-900 text-right">
                 {cheque.esFactoring && cheque.factoringNombre
                   ? `${cheque.factoringNombre} (Factoring)`
                   : cheque.razonSocialProveedor}
@@ -137,12 +353,28 @@ export function PagarChequeIndividualModal({
                 </span>
               </div>
             )}
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500">Facturas Cubiertas:</span>
-              <span className="font-mono font-semibold text-slate-800">
-                {cheque.facturas.map((f) => `FAC #${f.folio}`).join(", ")}
-              </span>
+
+            <div className="border-t border-slate-200 pt-2 space-y-1">
+              <div className="text-[11px] font-bold text-slate-600">
+                Facturas impactadas ({cheque.facturas.length}):
+              </div>
+              <div className="max-h-32 overflow-y-auto rounded-lg border border-slate-200 bg-white divide-y divide-slate-100">
+                {cheque.facturas.map((fac) => (
+                  <div
+                    key={fac.id}
+                    className="flex items-center justify-between px-2.5 py-1 text-[11px]"
+                  >
+                    <span className="font-mono font-bold text-slate-800">
+                      FAC #{fac.folio}
+                    </span>
+                    <span className="font-mono text-slate-700">
+                      {formatCLP(fac.montoTotal)}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
+
             <div className="border-t border-slate-200 pt-2 flex items-center justify-between">
               <span className="text-slate-600">Capital:</span>
               <span className="font-mono font-semibold">{formatCLP(cheque.montoCapital)}</span>
@@ -154,14 +386,14 @@ export function PagarChequeIndividualModal({
               </div>
             )}
             <div className="border-t border-slate-200 pt-2 flex items-center justify-between text-sm font-extrabold text-emerald-800">
-              <span>Monto Total Cheque a Pagar:</span>
+              <span>Monto Total Cheque (Cargo Bancario):</span>
               <span className="font-mono">{formatCLP(cheque.montoTotal)}</span>
             </div>
           </div>
 
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">
-              Fecha Real de Pago / Cobro en Banco *
+              Fecha Real de Cobro en Banco *
             </label>
             <div className="relative">
               <Calendar className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />

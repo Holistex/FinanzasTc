@@ -139,6 +139,11 @@ export async function fetchHistoricoPagosComprasBrowser(): Promise<{
     }
 
     if (facId) facturasIdRegistrados.add(facId);
+    if (Array.isArray(p.facturas_ids)) {
+      for (const fid of p.facturas_ids) {
+        if (fid) facturasIdRegistrados.add(String(fid));
+      }
+    }
 
     const beneficiarioPago = p.beneficiario_pago ? String(p.beneficiario_pago).trim() : "";
     const razonOrig = String(p.razon_social || facRef?.razon_social || "");
@@ -152,6 +157,14 @@ export async function fetchHistoricoPagosComprasBrowser(): Promise<{
     rawPagos.push({
       id: pId || `pago-${facId || folioNum}-${rawPagos.length}`,
       factura_id: facId,
+      facturas_ids: Array.isArray(p.facturas_ids)
+        ? (p.facturas_ids as unknown[]).map(String)
+        : null,
+      folios_asociados: p.folios_asociados ? String(p.folios_asociados) : null,
+      facturas_detalle: Array.isArray(p.facturas_detalle)
+        ? (p.facturas_detalle as PagoCompraHistorico["facturas_detalle"])
+        : null,
+      numero_cheque: p.numero_cheque ? String(p.numero_cheque) : null,
       rut_proveedor: String(p.rut_proveedor || facRef?.rut_proveedor || ""),
       razon_social: razonDisplay,
       folio: folioNum,

@@ -482,7 +482,13 @@ export async function getFacturasComprasAction(
     ) {
       if (activeCheques.length > 0) {
         for (const ch of activeCheques) {
-          const key = `${String(ch.numero_cheque || "").trim().toUpperCase()}|${String(ch.banco_emisor || "").trim().toUpperCase()}|${String(ch.fecha_vencimiento || "").slice(0, 10)}`;
+          const holder = String(
+            ch.factoring_nombre || item.factoring_nombre || item.rut_proveedor || ""
+          )
+            .replace(/\./g, "")
+            .trim()
+            .toUpperCase();
+          const key = `${String(ch.numero_cheque || "").trim().toUpperCase()}__${holder}`;
           chequesActivosConsolidados.set(
             key,
             (chequesActivosConsolidados.get(key) || 0) + Number(ch.monto_cheque || 0)
@@ -2604,11 +2610,46 @@ export async function pagarChequeIndividualAction(params: {
       }
     }
 
+    // Construir detalle consolidado por factura cubierta
+    const detalleMap = new Map<
+      string,
+      { folio: number; factura_id: string; monto_capital: number; monto_interes: number; monto_total: number }
+    >();
+    for (const t of tramosTarget) {
+      const fObj = facturasMap.get(t.factura_id);
+      const folioNum = Number(fObj?.folio || 0);
+      const cap = Math.round(Number(t.monto_capital ?? t.monto_cheque ?? 0));
+      const intr = Math.round(Number(t.monto_interes ?? 0));
+      const tot = Math.round(Number(t.monto_cheque || cap + intr));
+      const prev = detalleMap.get(t.factura_id);
+      if (prev) {
+        prev.monto_capital += cap;
+        prev.monto_interes += intr;
+        prev.monto_total += tot;
+      } else {
+        detalleMap.set(t.factura_id, {
+          folio: folioNum,
+          factura_id: t.factura_id,
+          monto_capital: cap,
+          monto_interes: intr,
+          monto_total: tot,
+        });
+      }
+    }
+    const facturasDetalle = Array.from(detalleMap.values()).sort(
+      (a, b) => b.folio - a.folio
+    );
+    const foliosAsociadosStr = foliosAsociados.join(", ");
+
     // 2. Insertar 1 registro consolidado en pagos_compras (local) y pagos_facturas_compras (Supabase)
     const pagoId = crypto.randomUUID();
     const nuevoPagoLocal: PagoCompraHistorico = {
       id: pagoId,
       factura_id: primaryFac?.id,
+      facturas_ids: affectedFacturaIds,
+      folios_asociados: foliosAsociadosStr,
+      facturas_detalle: facturasDetalle,
+      numero_cheque: params.numeroCheque,
       rut_proveedor: rutProveedor,
       razon_social: factoringNombre
         ? `${factoringNombre} (Orig: ${razonSocialProveedor})`
@@ -2650,6 +2691,9 @@ export async function pagarChequeIndividualAction(params: {
       const pagoSupaPayload: Record<string, unknown> = {
         id: pagoId,
         factura_id: primaryFac?.id || affectedFacturaIds[0],
+        facturas_ids: affectedFacturaIds,
+        folios_asociados: foliosAsociadosStr,
+        facturas_detalle: facturasDetalle,
         monto_pago: montoTotalCheque,
         monto_capital: sumaCapital,
         monto_interes: sumaInteres,
@@ -2660,6 +2704,7 @@ export async function pagarChequeIndividualAction(params: {
         beneficiario_pago: beneficiarioPago,
         comprobante_ref: `Cheque #${params.numeroCheque} (${params.bancoEmisor})`,
         observacion: obsPago,
+        usuario_nombre: usuarioSesion,
         pagado_por: usuarioSesion,
         created_at: nowIso,
       };
@@ -2744,7 +2789,14 @@ export async function pagarChequeIndividualAction(params: {
         const nextFecha = remainingPending
           .map((c) => c.fecha_vencimiento)
           .sort()[0];
+        const saldoPendienteRestante = remainingPending.reduce(
+          (s, c) => s + Math.round(Number(c.monto_capital ?? c.monto_cheque ?? 0)),
+          0
+        );
         if (localIdx !== -1 && nextFecha) {
+          db.facturas_compras[localIdx].monto_saldo = saldoPendienteRestante;
+          (db.facturas_compras[localIdx] as unknown as Record<string, unknown>).saldo_pendiente =
+            saldoPendienteRestante;
           db.facturas_compras[localIdx].fecha_vencimiento_cheque = nextFecha;
           db.facturas_compras[localIdx].fecha_vencimiento = nextFecha;
           db.facturas_compras[localIdx].updated_at = nowIso;
@@ -2753,6 +2805,8 @@ export async function pagarChequeIndividualAction(params: {
           await supabase
             .from("facturas_compras")
             .update({
+              saldo_pendiente: saldoPendienteRestante,
+              monto_saldo: saldoPendienteRestante,
               fecha_vencimiento_cheque: nextFecha,
               fecha_vencimiento: nextFecha,
               updated_at: nowIso,

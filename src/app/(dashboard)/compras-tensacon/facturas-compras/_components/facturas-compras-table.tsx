@@ -460,6 +460,7 @@ export function FacturasComprasTable({
   const [selectedChequeForProrroga, setSelectedChequeForProrroga] = useState<ChequeConsolidadoItem | null>(null);
   const [chequeAReversar, setChequeAReversar] = useState<ChequeConsolidadoItem | null>(null);
   const [reversingChequeKey, setReversingChequeKey] = useState<string | null>(null);
+  const [expandedChequeKeys, setExpandedChequeKeys] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     setSelectedFacturaIds(new Set());
@@ -729,7 +730,15 @@ export function FacturasComprasTable({
 
   // 2. Cheques Consolidados por Documento Físico (1 fila = 1 cheque por pagar)
   const chequesConsolidados = useMemo<ChequeConsolidadoItem[]>(() => {
-    const map = new Map<string, ChequeConsolidadoItem & { _facMap: Map<string, number> }>();
+    const map = new Map<
+      string,
+      ChequeConsolidadoItem & {
+        _facMap: Map<
+          string,
+          { id: string; folio: number; montoCapital: number; montoInteres: number; montoTotal: number }
+        >;
+      }
+    >();
 
     const extractTag = (obs: string | null | undefined, tag: string): string | null => {
       const m = String(obs || "").match(new RegExp(`\\[${tag}:([^\\]]+)\\]`));
@@ -746,8 +755,9 @@ export function FacturasComprasTable({
         for (const ch of activeCheques) {
           const nro = String(ch.numero_cheque || "").trim();
           const banco = String(ch.banco_emisor || f.banco_emisor || "Banco").trim();
-          const fecha = String(ch.fecha_vencimiento || f.fecha_vencimiento_cheque || f.fecha_vencimiento || "").slice(0, 10);
-          const key = `${nro.toUpperCase()}|${banco.toUpperCase()}|${fecha}`;
+          const fecha = String(
+            ch.fecha_vencimiento || f.fecha_vencimiento_cheque || f.fecha_vencimiento || ""
+          ).slice(0, 10);
 
           const cap = Math.round(Number(ch.monto_capital ?? ch.monto_cheque ?? 0));
           const intr = Math.round(Number(ch.monto_interes ?? 0));
@@ -765,7 +775,15 @@ export function FacturasComprasTable({
             f.origen_previo ||
             (factNombre ? "FACTORING" : "DEUDA_PROVEEDOR");
           const esFact = origPrev === "FACTORING" || Boolean(factNombre);
-          const loteId = ch.canje_lote_id || extractTag(ch.observacion, "LOTE") || f.canje_lote_id || null;
+          const loteId =
+            ch.canje_lote_id || extractTag(ch.observacion, "LOTE") || f.canje_lote_id || null;
+
+          // Clave única estricta por cheque físico + beneficiario/proveedor
+          const holder = String(factNombre || f.rut_proveedor || "")
+            .replace(/\./g, "")
+            .trim()
+            .toUpperCase();
+          const key = `${nro.toUpperCase()}__${holder}`;
 
           const existing = map.get(key);
           if (existing) {
@@ -778,9 +796,36 @@ export function FacturasComprasTable({
               existing.factoringNombre = factNombre;
               existing.esFactoring = true;
             }
-            existing._facMap.set(f.id, f.folio);
+            if (fecha && (!existing.fechaVencimiento || fecha < existing.fechaVencimiento)) {
+              existing.fechaVencimiento = fecha;
+            }
+            const prevFac = existing._facMap.get(f.id);
+            if (prevFac) {
+              prevFac.montoCapital += cap;
+              prevFac.montoInteres += intr;
+              prevFac.montoTotal += tot;
+            } else {
+              existing._facMap.set(f.id, {
+                id: f.id,
+                folio: f.folio,
+                montoCapital: cap,
+                montoInteres: intr,
+                montoTotal: tot,
+              });
+            }
           } else {
-            const _facMap = new Map<string, number>([[f.id, f.folio]]);
+            const _facMap = new Map([
+              [
+                f.id,
+                {
+                  id: f.id,
+                  folio: f.folio,
+                  montoCapital: cap,
+                  montoInteres: intr,
+                  montoTotal: tot,
+                },
+              ],
+            ]);
             map.set(key, {
               key,
               chequeIds: [ch.id],
@@ -813,7 +858,9 @@ export function FacturasComprasTable({
         if (esCheque && saldo > 0 && f.estado !== "PAGADA") {
           const nro = String(f.numero_cheque || f.folio).trim();
           const banco = String(f.banco_emisor || "Banco").trim();
-          const fecha = String(f.fecha_vencimiento_cheque || f.fecha_vencimiento || "").slice(0, 10);
+          const fecha = String(
+            f.fecha_vencimiento_cheque || f.fecha_vencimiento || ""
+          ).slice(0, 10);
           const key = `LEGACY-${f.id}`;
           const factNombre =
             f.factoring_nombre || f.empresa_factoring_proveedor?.razon_social || null;
@@ -832,9 +879,20 @@ export function FacturasComprasTable({
             factoringNombre: factNombre,
             razonSocialProveedor: f.razon_social,
             rutProveedor: f.rut_proveedor,
-            facturas: [{ id: f.id, folio: f.folio }],
+            facturas: [],
             primaryFacturaId: f.id,
-            _facMap: new Map([[f.id, f.folio]]),
+            _facMap: new Map([
+              [
+                f.id,
+                {
+                  id: f.id,
+                  folio: f.folio,
+                  montoCapital: saldo,
+                  montoInteres: 0,
+                  montoTotal: saldo,
+                },
+              ],
+            ]),
           });
         }
       }
@@ -843,9 +901,7 @@ export function FacturasComprasTable({
     return Array.from(map.values())
       .map(({ _facMap, ...rest }) => ({
         ...rest,
-        facturas: Array.from(_facMap.entries())
-          .map(([id, folio]) => ({ id, folio }))
-          .sort((a, b) => a.folio - b.folio),
+        facturas: Array.from(_facMap.values()).sort((a, b) => b.folio - a.folio),
       }))
       .sort((a, b) => a.fechaVencimiento.localeCompare(b.fechaVencimiento));
   }, [data]);
@@ -1594,16 +1650,64 @@ export function FacturasComprasTable({
 
                         {/* 3. FACTURAS ASOCIADAS */}
                         <td className="py-3 px-4">
-                          <div className="flex flex-wrap gap-1 max-w-[210px]">
-                            {chk.facturas.map((fac) => (
-                              <span
-                                key={fac.id}
-                                className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono font-bold text-slate-700 border border-slate-200"
-                              >
-                                FAC #{fac.folio}
-                              </span>
-                            ))}
-                          </div>
+                          {(() => {
+                            const totalFacs = chk.facturas.length;
+                            const isExpanded = expandedChequeKeys.has(chk.key);
+                            const visibleFacs =
+                              totalFacs <= 3 || isExpanded
+                                ? chk.facturas
+                                : chk.facturas.slice(0, 2);
+                            return (
+                              <div className="space-y-1.5 max-w-[260px]">
+                                <div className="flex flex-wrap gap-1 items-center">
+                                  {visibleFacs.map((fac) => (
+                                    <span
+                                      key={fac.id}
+                                      className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono font-bold text-slate-700 border border-slate-200"
+                                      title={`FAC #${fac.folio}: ${formatCLP(fac.montoTotal)}`}
+                                    >
+                                      FAC #{fac.folio}
+                                    </span>
+                                  ))}
+                                  {totalFacs > 3 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setExpandedChequeKeys((prev) => {
+                                          const next = new Set(prev);
+                                          if (next.has(chk.key)) next.delete(chk.key);
+                                          else next.add(chk.key);
+                                          return next;
+                                        });
+                                      }}
+                                      className="inline-flex items-center rounded bg-sky-50 hover:bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-800 border border-sky-200 transition-colors cursor-pointer"
+                                    >
+                                      {isExpanded
+                                        ? "Ocultar detalle"
+                                        : `+${totalFacs - 2} facturas (${totalFacs} total)`}
+                                    </button>
+                                  )}
+                                </div>
+                                {isExpanded && totalFacs > 3 && (
+                                  <div className="rounded-lg border border-slate-200 bg-slate-50/90 p-2 text-[10px] space-y-1 max-h-36 overflow-y-auto">
+                                    {chk.facturas.map((fac) => (
+                                      <div
+                                        key={fac.id}
+                                        className="flex items-center justify-between gap-2 font-mono"
+                                      >
+                                        <span className="font-bold text-slate-700">
+                                          FAC #{fac.folio}
+                                        </span>
+                                        <span className="text-slate-900 font-semibold">
+                                          {formatCLP(fac.montoTotal)}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
 
                         {/* 4. EMISIÓN / VENCIMIENTO */}
@@ -1682,6 +1786,8 @@ export function FacturasComprasTable({
                                       const ok = window.confirm(
                                         chk.canjeLoteId
                                           ? `El Cheque #${chk.numeroCheque} forma parte de un Canje Agrupado.\n\n¿Confirmas REVERSAR todo el Canje y restaurar las facturas vinculadas a Cartera?`
+                                          : chk.facturas.length > 1
+                                          ? `El Cheque #${chk.numeroCheque} cubre ${chk.facturas.length} facturas.\n\n¿Confirmas REVERSAR este cheque y restaurar las ${chk.facturas.length} facturas a Cartera?`
                                           : `¿Confirmas REVERSAR el Cheque #${chk.numeroCheque} por ${formatCLP(chk.montoTotal)}?`
                                       );
                                       if (!ok) return;
