@@ -3009,7 +3009,7 @@ export function FacturasComprasTable({
                 </div>
                 {invalidoCartera && (
                   <div className="text-[11px] text-amber-300 font-medium">
-                    Selecciona facturas de un mismo proveedor para documentar o ceder en lote
+                    Selecciona facturas de un mismo proveedor para documentar con cheques en lote
                   </div>
                 )}
                 {invalidoFactoring && (
@@ -3026,17 +3026,6 @@ export function FacturasComprasTable({
                 >
                   Limpiar selección
                 </button>
-                {activeTab === "CARTERA" && (
-                  <button
-                    type="button"
-                    disabled={isBlocked}
-                    onClick={() => setCederFactoringFacturas(selectedList)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    <Layers className="h-3.5 w-3.5" />
-                    Ceder a Factoring ({selectedList.length})
-                  </button>
-                )}
                 <button
                   type="button"
                   disabled={isBlocked}
