@@ -19,10 +19,17 @@ import {
   XCircle,
   Hash,
   AlertTriangle,
+  User,
 } from "lucide-react";
 import { MantenedorON } from "@/types/database.types";
-import { fetchAllAuthenticated } from "@/lib/fetchAllAuthenticated";
 import {
+  fetchAllAuthenticated,
+  waitForAuthenticatedSession,
+} from "@/lib/fetchAllAuthenticated";
+import { fetchUsuariosSistemaBrowser } from "@/lib/supabaseBrowserData";
+import { supabaseBrowser } from "@/lib/supabaseBrowser";
+import {
+  type ComercialOption,
   getMantenedorOnAction,
   upsertMantenedorOnAction,
   toggleMantenedorOnStatusAction,
@@ -32,17 +39,65 @@ import { cn } from "@/lib/utils";
 
 interface MantenedorOnClientProps {
   initialData: MantenedorON[];
+  initialComerciales?: ComercialOption[];
   canManage?: boolean;
 }
 
 export function MantenedorOnClient({
   initialData,
+  initialComerciales = [],
   canManage = false,
 }: MantenedorOnClientProps) {
   const router = useRouter();
   const [allData, setAllData] = useState<MantenedorON[]>(initialData);
   const [data, setData] = useState<MantenedorON[]>(initialData);
+  const [comerciales, setComerciales] = useState<ComercialOption[]>(initialComerciales);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialComerciales.length > 0) {
+      setComerciales(initialComerciales);
+    }
+  }, [initialComerciales]);
+
+  useEffect(() => {
+    if (initialComerciales.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetchUsuariosSistemaBrowser();
+        if (!res || !active) return;
+        const perfilMap = new Map(
+          res.perfiles.map((p) => [p.id, (p.nombre_perfil || "").toUpperCase()])
+        );
+        const list: ComercialOption[] = res.usuarios
+          .filter((u) => {
+            if (u.estado === "Inactivo") return false;
+            const pName =
+              (u.perfil_id ? perfilMap.get(u.perfil_id) : "") ||
+              (u.perfil_nombre || "").toUpperCase();
+            return pName.includes("COMERCIAL");
+          })
+          .map((u) => ({
+            id: u.id,
+            nombre: u.nombre,
+            usuario: u.usuario,
+            correo: u.correo || "",
+            perfil_nombre:
+              (u.perfil_id ? perfilMap.get(u.perfil_id) : undefined) ||
+              u.perfil_nombre ||
+              "COMERCIAL",
+          }))
+          .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+        if (active) setComerciales(list);
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialComerciales.length]);
 
   useEffect(() => {
     if (initialData.length > 0) {
@@ -92,6 +147,7 @@ export function MantenedorOnClient({
   const [formNombre, setFormNombre] = useState("");
   const [formDescripcion, setFormDescripcion] = useState("");
   const [formActivo, setFormActivo] = useState(true);
+  const [formComercialId, setFormComercialId] = useState<string>("");
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -118,7 +174,9 @@ export function MantenedorOnClient({
               o.codigo_on.toLowerCase().includes(term) ||
               (o.nombre_proyecto || "").toLowerCase().includes(term) ||
               (o.cliente_mandante || "").toLowerCase().includes(term) ||
-              (o.descripcion || "").toLowerCase().includes(term)
+              (o.descripcion || "").toLowerCase().includes(term) ||
+              (o.comercial_nombre || "").toLowerCase().includes(term) ||
+              (o.comercial_usuario || "").toLowerCase().includes(term)
           )
         );
       }
@@ -131,6 +189,7 @@ export function MantenedorOnClient({
     setFormNombre("");
     setFormDescripcion("");
     setFormActivo(true);
+    setFormComercialId("");
     setFormError(null);
     setIsModalOpen(true);
   };
@@ -141,6 +200,19 @@ export function MantenedorOnClient({
     setFormNombre(item.nombre_proyecto);
     setFormDescripcion(item.descripcion || "");
     setFormActivo(item.activo !== false);
+    const matchedComercial =
+      (item.comercial_id && comerciales.find((c) => c.id === item.comercial_id)?.id) ||
+      (item.comercial_usuario &&
+        comerciales.find(
+          (c) => c.usuario.toLowerCase() === item.comercial_usuario?.toLowerCase()
+        )?.id) ||
+      (item.comercial_correo &&
+        comerciales.find(
+          (c) => c.correo?.toLowerCase() === item.comercial_correo?.toLowerCase()
+        )?.id) ||
+      item.comercial_id ||
+      "";
+    setFormComercialId(matchedComercial);
     setFormError(null);
     setIsModalOpen(true);
   };
@@ -225,33 +297,117 @@ export function MantenedorOnClient({
       }
     }
 
+    const selectedComercial = formComercialId
+      ? comerciales.find((c) => c.id === formComercialId) || null
+      : null;
+
     setIsSubmitting(true);
     try {
-      const res = await upsertMantenedorOnAction({
-        id: editingItem?.id,
-        codigo_on: cleanCode,
-        nombre_proyecto: formNombre.trim(),
-        descripcion: formDescripcion.trim() || null,
-        activo: formActivo,
-      });
+      let saved: MantenedorON | null = null;
+      const session = await waitForAuthenticatedSession();
 
-      if (!res.success || !res.data) {
-        setFormError(res.error || "Error al guardar el código ON.");
-        return;
+      if (session?.access_token) {
+        const payloadWithComercial: Record<string, unknown> = {
+          codigo_on: cleanCode,
+          nombre_proyecto: formNombre.trim(),
+          descripcion: formDescripcion.trim() || null,
+          activo: formActivo,
+          comercial_id: selectedComercial ? selectedComercial.id : null,
+          comercial_nombre: selectedComercial ? selectedComercial.nombre : null,
+          comercial_usuario: selectedComercial ? selectedComercial.usuario : null,
+          comercial_correo: selectedComercial ? selectedComercial.correo : null,
+          updated_at: new Date().toISOString(),
+        };
+
+        const runBrowserWrite = async (payload: Record<string, unknown>) => {
+          if (editingItem?.id) {
+            return supabaseBrowser
+              .from("mantenedor_on")
+              .update(payload)
+              .eq("id", editingItem.id)
+              .select("*")
+              .single();
+          }
+          const existing = allData.find((d) => d.codigo_on === cleanCode);
+          if (existing?.id) {
+            return supabaseBrowser
+              .from("mantenedor_on")
+              .update(payload)
+              .eq("id", existing.id)
+              .select("*")
+              .single();
+          }
+          return supabaseBrowser
+            .from("mantenedor_on")
+            .insert(payload)
+            .select("*")
+            .single();
+        };
+
+        let { data: browserSaved, error: browserErr } = await runBrowserWrite(
+          payloadWithComercial
+        );
+
+        if (
+          browserErr &&
+          /comercial_id|comercial_nombre|comercial_usuario|comercial_correo|column/i.test(
+            browserErr.message || ""
+          )
+        ) {
+          const fallbackPayload: Record<string, unknown> = {
+            codigo_on: cleanCode,
+            nombre_proyecto: formNombre.trim(),
+            descripcion: formDescripcion.trim() || null,
+            activo: formActivo,
+            updated_at: new Date().toISOString(),
+          };
+          const retry = await runBrowserWrite(fallbackPayload);
+          browserSaved = retry.data;
+          browserErr = retry.error;
+        }
+
+        if (!browserErr && browserSaved) {
+          saved = browserSaved as MantenedorON;
+        }
       }
 
-      const saved = res.data;
-      setData((prev) => {
+      if (!saved) {
+        const res = await upsertMantenedorOnAction({
+          id: editingItem?.id,
+          codigo_on: cleanCode,
+          nombre_proyecto: formNombre.trim(),
+          descripcion: formDescripcion.trim() || null,
+          activo: formActivo,
+          comercial_id: selectedComercial ? selectedComercial.id : null,
+          comercial_nombre: selectedComercial ? selectedComercial.nombre : null,
+          comercial_usuario: selectedComercial ? selectedComercial.usuario : null,
+          comercial_correo: selectedComercial ? selectedComercial.correo : null,
+        });
+
+        if (!res.success || !res.data) {
+          setFormError(res.error || "Error al guardar el código ON.");
+          return;
+        }
+        saved = res.data;
+      }
+
+      const updateList = (prev: MantenedorON[]) => {
         const idx = prev.findIndex(
-          (o) => o.codigo_on === saved.codigo_on || (editingItem && o.id === editingItem.id)
+          (o) =>
+            o.codigo_on === saved!.codigo_on ||
+            (editingItem && o.id === editingItem.id)
         );
         if (idx !== -1) {
           const next = [...prev];
-          next[idx] = saved;
+          next[idx] = saved!;
           return next;
         }
-        return [...prev, saved].sort((a, b) => a.codigo_on.localeCompare(b.codigo_on));
-      });
+        return [...prev, saved!].sort((a, b) =>
+          a.codigo_on.localeCompare(b.codigo_on, "es", { numeric: true })
+        );
+      };
+      setAllData(updateList);
+      setData(updateList);
       setIsModalOpen(false);
       router.refresh();
     } catch (err: unknown) {
@@ -418,6 +574,7 @@ export function MantenedorOnClient({
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-bold tracking-wider text-slate-500 uppercase">
                 <th className="py-3 px-4 w-36">CÓDIGO ON</th>
                 <th className="py-3 px-4">PROYECTO / OBRA</th>
+                <th className="py-3 px-4">COMERCIAL A CARGO</th>
                 <th className="py-3 px-4 text-center w-36">ESTADO</th>
                 <th className="py-3 px-4 text-right w-28">ACCIONES</th>
               </tr>
@@ -425,7 +582,7 @@ export function MantenedorOnClient({
             <tbody className="divide-y divide-slate-100 text-xs">
               {filteredData.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-12 text-center text-slate-500">
+                  <td colSpan={5} className="py-12 text-center text-slate-500">
                     No se encontraron códigos ON con los criterios de búsqueda actuales.
                   </td>
                 </tr>
@@ -452,6 +609,29 @@ export function MantenedorOnClient({
                         <div className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">
                           {item.descripcion}
                         </div>
+                      )}
+                    </td>
+
+                    {/* Comercial a Cargo */}
+                    <td className="py-3 px-4">
+                      {item.comercial_nombre ? (
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-800">
+                          <User className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                          <div className="leading-tight">
+                            <div className="font-semibold text-xs text-slate-900">
+                              {item.comercial_nombre}
+                            </div>
+                            {item.comercial_usuario && (
+                              <div className="text-[10px] text-slate-500 font-mono">
+                                @{item.comercial_usuario}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-slate-400 italic">
+                          Sin asignar
+                        </span>
                       )}
                     </td>
 
@@ -629,6 +809,31 @@ export function MantenedorOnClient({
                   onChange={(e) => setFormDescripcion(e.target.value)}
                   className="w-full rounded-lg bg-white border border-slate-300 px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-[#E05A10] focus:ring-1 focus:ring-[#E05A10] resize-none"
                 />
+              </div>
+
+              {/* Comercial a Cargo (Opcional) */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Comercial a Cargo <span className="text-slate-400 font-normal">(Opcional)</span>
+                </label>
+                {comerciales.length === 0 ? (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+                    No hay usuarios con perfil Comercial en Maestro Usuarios (cree el perfil Comercial y asigne usuarios primero).
+                  </div>
+                ) : (
+                  <select
+                    value={formComercialId}
+                    onChange={(e) => setFormComercialId(e.target.value)}
+                    className="w-full rounded-lg bg-white border border-slate-300 px-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-[#E05A10] focus:ring-1 focus:ring-[#E05A10]"
+                  >
+                    <option value="">— Sin Comercial asignado —</option>
+                    {comerciales.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.nombre} ({c.usuario})
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               {/* Estado Activo / Inactivo */}

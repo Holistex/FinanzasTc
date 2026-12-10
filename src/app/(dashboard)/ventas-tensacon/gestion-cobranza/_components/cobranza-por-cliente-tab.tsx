@@ -23,7 +23,7 @@ import {
   Receipt,
   FileText,
 } from "lucide-react";
-import { FacturaVenta } from "@/types/database.types";
+import { FacturaVenta, MantenedorON } from "@/types/database.types";
 import {
   calculateDueDateInfo,
   cn,
@@ -36,21 +36,99 @@ import type { FacturaCobranzaCriticaItem } from "@/lib/pdf/carta-cobranza-pdf-ge
 
 interface CobranzaPorClienteTabProps {
   facturas: FacturaVenta[];
+  onCatalog?: MantenedorON[];
+  currentUser?: {
+    id?: string;
+    nombre?: string;
+    usuario?: string;
+    correo?: string;
+    perfil?: string;
+  };
   onRegistrarGestion: (factura: FacturaVenta) => void;
 }
 
+const normalizeOnCode = (val?: string | null): string =>
+  String(val || "")
+    .trim()
+    .replace(/^ON\s*/i, "");
+
 export function CobranzaPorClienteTab({
   facturas,
+  onCatalog = [],
+  currentUser,
   onRegistrarGestion,
 }: CobranzaPorClienteTabProps) {
   const [selectedClienteRut, setSelectedClienteRut] = useState<string>("TODOS");
   const [searchQuery, setSearchQuery] = useState("");
   const [filterEstado, setFilterEstado] = useState<"TODOS" | "VENCIDA" | "PROXIMA">("TODOS");
+  const [filterComercial, setFilterComercial] = useState<string>("TODOS");
   const [currentPage, setCurrentPage] = useState(1);
+
+  const esPerfilComercial = (currentUser?.perfil || "")
+    .toUpperCase()
+    .includes("COMERCIAL");
+
+  const onInfoMap = useMemo(() => {
+    const map = new Map<string, MantenedorON>();
+    for (const item of onCatalog) {
+      const code = normalizeOnCode(item.codigo_on);
+      if (code) map.set(code, item);
+    }
+    return map;
+  }, [onCatalog]);
+
+  const misCodigosOn = useMemo(() => {
+    if (!esPerfilComercial) return [];
+    const uid = currentUser?.id?.trim();
+    const uUser = currentUser?.usuario?.trim().toLowerCase();
+    const uMail = currentUser?.correo?.trim().toLowerCase();
+    const codes = new Set<string>();
+    for (const item of onCatalog) {
+      const matchId = Boolean(uid && item.comercial_id && item.comercial_id === uid);
+      const matchUser = Boolean(
+        uUser &&
+          item.comercial_usuario &&
+          item.comercial_usuario.trim().toLowerCase() === uUser
+      );
+      const matchMail = Boolean(
+        uMail &&
+          item.comercial_correo &&
+          item.comercial_correo.trim().toLowerCase() === uMail
+      );
+      if (matchId || matchUser || matchMail) {
+        const code = normalizeOnCode(item.codigo_on);
+        if (code) codes.add(code);
+      }
+    }
+    return Array.from(codes).sort((a, b) =>
+      a.localeCompare(b, "es", { numeric: true })
+    );
+  }, [esPerfilComercial, onCatalog, currentUser]);
+
+  const misCodigosOnSet = useMemo(() => new Set(misCodigosOn), [misCodigosOn]);
+
+  const comercialesDisponibles = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of onCatalog) {
+      if (item.comercial_nombre) {
+        const key = (
+          item.comercial_id ||
+          item.comercial_usuario ||
+          item.comercial_nombre
+        ).toLowerCase();
+        if (!map.has(key)) {
+          map.set(key, item.comercial_nombre);
+        }
+      }
+    }
+    return Array.from(map.entries())
+      .map(([key, nombre]) => ({ key, nombre }))
+      .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
+  }, [onCatalog]);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [selectedClienteRut, filterEstado, searchQuery]);
+  }, [selectedClienteRut, filterEstado, filterComercial, searchQuery]);
 
   // 1. Filtrar solo facturas impagas críticas (Días para Vencimiento <= 10 días)
   const facturasCriticas = useMemo(() => {
@@ -60,6 +138,22 @@ export function CobranzaPorClienteTab({
         if (f.tipo_doc === 61) return false;
         const saldo = f.deuda_cliente ?? f.monto_neto_saldo ?? 0;
         if (saldo <= 0) return false;
+
+        // Filtro estricto por ON asignadas cuando el perfil es Comercial
+        const onCode = normalizeOnCode(f.on_proyecto);
+        if (esPerfilComercial) {
+          if (!onCode || !misCodigosOnSet.has(onCode)) return false;
+        } else if (filterComercial !== "TODOS") {
+          const onMeta = onCode ? onInfoMap.get(onCode) : undefined;
+          const comKey = onMeta?.comercial_nombre
+            ? (
+                onMeta.comercial_id ||
+                onMeta.comercial_usuario ||
+                onMeta.comercial_nombre
+              ).toLowerCase()
+            : "";
+          if (comKey !== filterComercial) return false;
+        }
 
         // Calcular vencimiento
         const dueInfo = calculateDueDateInfo(f.fecha_docto);
@@ -89,7 +183,7 @@ export function CobranzaPorClienteTab({
         };
       })
       .sort((a, b) => a.diasRestantes - b.diasRestantes); // Las más vencidas primero
-  }, [facturas]);
+  }, [facturas, esPerfilComercial, misCodigosOnSet, filterComercial, onInfoMap]);
 
   // 2. Extraer lista consolidada de clientes con cartera crítica
   const clientesConCarteraCritica = useMemo(() => {
@@ -151,7 +245,10 @@ export function CobranzaPorClienteTab({
         const matchesFolio = String(f.folio).includes(q);
         const matchesRut = f.rut_cliente.toLowerCase().includes(q);
         const matchesRazon = f.razon_social.toLowerCase().includes(q);
-        if (!matchesFolio && !matchesRut && !matchesRazon) {
+        const matchesOn = normalizeOnCode(f.rawFactura.on_proyecto)
+          .toLowerCase()
+          .includes(q);
+        if (!matchesFolio && !matchesRut && !matchesRazon && !matchesOn) {
           return false;
         }
       }
@@ -219,6 +316,22 @@ export function CobranzaPorClienteTab({
 
   return (
     <div className="space-y-4 animate-in fade-in duration-200">
+      {esPerfilComercial && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-2.5 text-xs text-emerald-900 shadow-xs">
+          <div className="flex items-center gap-2 font-medium">
+            <UserCheck className="h-4 w-4 text-emerald-600 shrink-0" />
+            <span>
+              <strong>Cartera Comercial Asignada:</strong>{" "}
+              {currentUser?.nombre || currentUser?.usuario || "Comercial"} ·{" "}
+              <strong>ONs a cargo:</strong>{" "}
+              <span className="font-mono font-bold text-emerald-800">
+                {misCodigosOn.join(", ") || "Ninguna"}
+              </span>
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* 1. Tarjetas de Resumen KPI Cartera Crítica */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {/* KPI 1: Facturas Críticas */}
@@ -339,6 +452,30 @@ export function CobranzaPorClienteTab({
             </select>
           </div>
 
+          {/* Filtro por Comercial (solo perfiles globales/admin) */}
+          {!esPerfilComercial && (
+            <div className="min-w-[170px]">
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
+                Comercial a Cargo:
+              </label>
+              <select
+                value={filterComercial}
+                onChange={(e) => {
+                  setFilterComercial(e.target.value);
+                  setSelectedClienteRut("TODOS");
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 shadow-sm focus:border-[#E05A10] focus:outline-none"
+              >
+                <option value="TODOS">Comercial: Todos</option>
+                {comercialesDisponibles.map((com) => (
+                  <option key={com.key} value={com.key}>
+                    {com.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {/* Buscador de Folio o Texto */}
           <div className="min-w-[180px] flex-1">
             <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
@@ -436,6 +573,8 @@ export function CobranzaPorClienteTab({
                 {selectedClienteRut === "TODOS" && (
                   <th className="py-2.5 px-3">Cliente / Razón Social</th>
                 )}
+                <th className="py-2.5 px-3 text-center">ON</th>
+                <th className="py-2.5 px-3 text-center">PDF</th>
                 <th className="py-2.5 px-3">Emisión / Vencimiento</th>
                 <th className="py-2.5 px-3 text-center">Días Restantes / Mora</th>
                 <th className="py-2.5 px-3 text-center">Estado de Vencimiento</th>
@@ -448,7 +587,7 @@ export function CobranzaPorClienteTab({
               {facturasFiltradas.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={selectedClienteRut === "TODOS" ? 8 : 7}
+                    colSpan={selectedClienteRut === "TODOS" ? 10 : 9}
                     className="py-10 text-center text-slate-400 text-xs"
                   >
                     <CheckCircle2 className="mx-auto h-8 w-8 text-emerald-500 mb-2 opacity-80" />
@@ -493,6 +632,73 @@ export function CobranzaPorClienteTab({
                           </span>
                         </td>
                       )}
+
+                      {/* ON */}
+                      <td className="py-2.5 px-3 whitespace-nowrap text-center">
+                        {(() => {
+                          const onCode = normalizeOnCode(f.rawFactura.on_proyecto);
+                          const onMeta = onCode ? onInfoMap.get(onCode) : undefined;
+                          if (!onCode) {
+                            return (
+                              <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
+                                Sin ON
+                              </span>
+                            );
+                          }
+                          const tooltipParts = [
+                            onMeta?.nombre_proyecto
+                              ? `Proyecto: ${onMeta.nombre_proyecto}`
+                              : null,
+                            onMeta?.comercial_nombre
+                              ? `Comercial: ${onMeta.comercial_nombre}`
+                              : null,
+                          ].filter(Boolean);
+                          return (
+                            <span
+                              className="inline-flex items-center rounded-md border border-emerald-500/40 bg-emerald-50 px-2.5 py-1 font-mono text-xs font-bold text-emerald-700"
+                              title={tooltipParts.join(" · ") || `ON ${onCode}`}
+                            >
+                              ON {onCode}
+                            </span>
+                          );
+                        })()}
+                      </td>
+
+                      {/* PDF */}
+                      <td className="py-2.5 px-3 whitespace-nowrap text-center">
+                        {(() => {
+                          const rawAny = f.rawFactura as unknown as Record<
+                            string,
+                            unknown
+                          >;
+                          const pdfUrl =
+                            f.rawFactura.url_pdf ||
+                            (typeof rawAny.pdf_url === "string"
+                              ? rawAny.pdf_url
+                              : "");
+                          if (pdfUrl) {
+                            return (
+                              <a
+                                href={pdfUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title="Abrir respaldo PDF de la factura"
+                                className="inline-flex items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 p-1.5 text-emerald-600 transition-colors hover:bg-emerald-100"
+                              >
+                                <FileText className="h-4 w-4" />
+                              </a>
+                            );
+                          }
+                          return (
+                            <span
+                              title="Sin respaldo PDF cargado"
+                              className="inline-flex items-center justify-center rounded-lg border border-red-200 bg-red-50 p-1.5 text-red-500 opacity-80"
+                            >
+                              <FileText className="h-4 w-4" />
+                            </span>
+                          );
+                        })()}
+                      </td>
 
                       {/* 2. EMISIÓN / VENCIMIENTO */}
                       <td className="py-2.5 px-3 whitespace-nowrap text-[11px]">

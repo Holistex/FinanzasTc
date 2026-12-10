@@ -1,6 +1,7 @@
 import React from "react";
 import { Metadata } from "next";
 import { getCarteraCobranzaAction } from "@/actions/gestion-cobranza.actions";
+import { getMantenedorOnAction } from "@/actions/mantenedor-on.actions";
 import { getServerUserSession } from "@/lib/auth/session";
 import { getModuleAccess } from "@/lib/permissions";
 import { GestionCobranzaView } from "./_components/gestion-cobranza-view";
@@ -15,8 +16,9 @@ export const revalidate = 0;
 export const preferredRegion = "yul1";
 
 export default async function GestionCobranzaPage() {
-  const [data, session] = await Promise.all([
+  const [data, onCatalog, session] = await Promise.all([
     getCarteraCobranzaAction(),
+    getMantenedorOnAction(),
     getServerUserSession(),
   ]);
 
@@ -40,7 +42,17 @@ export default async function GestionCobranzaPage() {
     <div className="w-full px-4 sm:px-6 py-4 space-y-4">
       <GestionCobranzaView
         initialData={data}
+        initialOnCatalog={onCatalog}
         currentUserName={currentUserName}
+        currentUser={{
+          id: session?.id,
+          nombre: currentUserName,
+          usuario: session?.usuario,
+          correo:
+            String(rawSession?.correo || rawSession?.email || "").trim() ||
+            undefined,
+          perfil: session?.perfil,
+        }}
         canManage={canManage}
       />
     </div>

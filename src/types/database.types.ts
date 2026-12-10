@@ -206,6 +206,10 @@ export interface MantenedorON {
   nombre_proyecto: string;
   descripcion?: string | null;
   cliente_mandante?: string | null;
+  comercial_id?: string | null;
+  comercial_nombre?: string | null;
+  comercial_usuario?: string | null;
+  comercial_correo?: string | null;
   activo: boolean;
   created_at: string;
   updated_at?: string;

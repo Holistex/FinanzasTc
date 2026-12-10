@@ -9,12 +9,24 @@ import { readLocalDb, writeLocalDb } from "@/lib/supabase/local-fallback-db";
 import { MantenedorON } from "@/types/database.types";
 import { assertIsAdmin } from "@/lib/auth/session";
 
+export interface ComercialOption {
+  id: string;
+  nombre: string;
+  usuario: string;
+  correo: string;
+  perfil_nombre: string;
+}
+
 export interface UpsertMantenedorOnInput {
   id?: string;
   codigo_on: string;
   nombre_proyecto: string;
   descripcion?: string | null;
   cliente_mandante?: string | null;
+  comercial_id?: string | null;
+  comercial_nombre?: string | null;
+  comercial_usuario?: string | null;
+  comercial_correo?: string | null;
   activo?: boolean;
 }
 
@@ -102,11 +114,94 @@ export async function getMantenedorOnAction(
         item.codigo_on.toLowerCase().includes(q) ||
         item.nombre_proyecto.toLowerCase().includes(q) ||
         (item.cliente_mandante || "").toLowerCase().includes(q) ||
-        (item.descripcion || "").toLowerCase().includes(q)
+        (item.descripcion || "").toLowerCase().includes(q) ||
+        (item.comercial_nombre || "").toLowerCase().includes(q) ||
+        (item.comercial_usuario || "").toLowerCase().includes(q)
     );
   }
 
   return result.sort((a, b) => a.codigo_on.localeCompare(b.codigo_on));
+}
+
+/**
+ * Obtiene los usuarios activos del Maestro de Usuarios cuyo perfil contenga "COMERCIAL".
+ */
+export async function getComercialesDisponiblesAction(): Promise<ComercialOption[]> {
+  if (isServerSupabaseConfigured()) {
+    try {
+      const supabase = await createServerSupabaseClient();
+      const [{ data: usuariosRows }, { data: perfilesRows }] = await Promise.all([
+        supabase
+          .from("usuarios_sistema")
+          .select("*, perfiles_acceso(nombre_perfil, tipo_perfil)")
+          .order("nombre", { ascending: true }),
+        supabase.from("perfiles_acceso").select("*"),
+      ]);
+
+      const perfilMap = new Map<string, string>();
+      for (const p of (perfilesRows || []) as Array<Record<string, unknown>>) {
+        perfilMap.set(
+          String(p.id),
+          String(p.nombre_perfil || p.tipo_perfil || p.nombre || "")
+        );
+      }
+
+      if (usuariosRows && usuariosRows.length > 0) {
+        const filtered = (usuariosRows as Array<Record<string, unknown>>)
+          .filter((u) => {
+            const estado = String(u.estado || "Activo").toUpperCase();
+            if (estado === "INACTIVO") return false;
+            const rel = u.perfiles_acceso as Record<string, unknown> | null | undefined;
+            const perfilNombre = String(
+              rel?.nombre_perfil ||
+                rel?.tipo_perfil ||
+                perfilMap.get(String(u.perfil_id || "")) ||
+                u.perfil ||
+                ""
+            ).toUpperCase();
+            return perfilNombre.includes("COMERCIAL");
+          })
+          .map((u) => {
+            const rel = u.perfiles_acceso as Record<string, unknown> | null | undefined;
+            const perfilNombre = String(
+              rel?.nombre_perfil ||
+                rel?.tipo_perfil ||
+                perfilMap.get(String(u.perfil_id || "")) ||
+                u.perfil ||
+                "COMERCIAL"
+            );
+            return {
+              id: String(u.id),
+              nombre: String(u.nombre || ""),
+              usuario: String(u.usuario || ""),
+              correo: String(u.correo || u.email || ""),
+              perfil_nombre: perfilNombre,
+            };
+          });
+        if (filtered.length > 0) return filtered;
+      }
+    } catch {
+      // Fallback local
+    }
+  }
+
+  const db = readLocalDb();
+  const perfilMap = new Map((db.perfiles || []).map((p) => [p.id, p.nombre_perfil]));
+  return (db.usuarios || [])
+    .filter((u) => {
+      if (u.estado === "Inactivo") return false;
+      const pName = String(
+        perfilMap.get(u.perfil_id) || u.perfil_nombre || ""
+      ).toUpperCase();
+      return pName.includes("COMERCIAL");
+    })
+    .map((u) => ({
+      id: u.id,
+      nombre: u.nombre,
+      usuario: u.usuario,
+      correo: u.correo,
+      perfil_nombre: perfilMap.get(u.perfil_id) || u.perfil_nombre || "COMERCIAL",
+    }));
 }
 
 export interface MantenedorOnActionResult {
@@ -166,6 +261,10 @@ export async function upsertMantenedorOnAction(
         nombre_proyecto: cleanNombre,
         descripcion: input.descripcion?.trim() || null,
         cliente_mandante: input.cliente_mandante?.trim() || null,
+        comercial_id: input.comercial_id || null,
+        comercial_nombre: input.comercial_nombre?.trim() || null,
+        comercial_usuario: input.comercial_usuario?.trim() || null,
+        comercial_correo: input.comercial_correo?.trim() || null,
         activo: input.activo !== undefined ? input.activo : true,
         updated_at: now,
       };
@@ -177,6 +276,10 @@ export async function upsertMantenedorOnAction(
         nombre_proyecto: cleanNombre,
         descripcion: input.descripcion?.trim() || null,
         cliente_mandante: input.cliente_mandante?.trim() || null,
+        comercial_id: input.comercial_id || null,
+        comercial_nombre: input.comercial_nombre?.trim() || null,
+        comercial_usuario: input.comercial_usuario?.trim() || null,
+        comercial_correo: input.comercial_correo?.trim() || null,
         activo: input.activo !== undefined ? input.activo : true,
         created_at: now,
         updated_at: now,
@@ -189,16 +292,20 @@ export async function upsertMantenedorOnAction(
     if (isServerSupabaseConfigured()) {
       const supabase = await createServerSupabaseClient();
       const supaId = targetId && !targetId.startsWith("on-") ? targetId : undefined;
-      const payload = {
+      const payload: Record<string, unknown> = {
         codigo_on: cleanCode,
         nombre_proyecto: cleanNombre,
         descripcion: input.descripcion?.trim() || null,
         cliente_mandante: input.cliente_mandante?.trim() || null,
+        comercial_id: input.comercial_id || null,
+        comercial_nombre: input.comercial_nombre?.trim() || null,
+        comercial_usuario: input.comercial_usuario?.trim() || null,
+        comercial_correo: input.comercial_correo?.trim() || null,
         activo: input.activo !== undefined ? input.activo : true,
         updated_at: now,
       };
 
-      const { data, error } = supaId
+      let { data, error } = supaId
         ? await supabase
             .from("mantenedor_on")
             .update(payload)
@@ -210,6 +317,28 @@ export async function upsertMantenedorOnAction(
             .upsert(payload, { onConflict: "codigo_on" })
             .select()
             .single();
+
+      if (error) {
+        // Fallback si las columnas comercial_* aún no se crean en la tabla remota
+        delete payload.comercial_id;
+        delete payload.comercial_nombre;
+        delete payload.comercial_usuario;
+        delete payload.comercial_correo;
+        const retry = supaId
+          ? await supabase
+              .from("mantenedor_on")
+              .update(payload)
+              .eq("id", supaId)
+              .select()
+              .single()
+          : await supabase
+              .from("mantenedor_on")
+              .upsert(payload, { onConflict: "codigo_on" })
+              .select()
+              .single();
+        data = retry.data;
+        error = retry.error;
+      }
 
       if (error) {
         return { success: false, error: error.message };

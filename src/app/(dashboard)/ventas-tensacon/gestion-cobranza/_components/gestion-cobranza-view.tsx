@@ -4,6 +4,7 @@ import React, { useState, useTransition, useMemo, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { SegmentedTabs } from "@/components/ui/SegmentedTabs";
 import { fetchCarteraCobranzaBrowser } from "@/lib/supabaseBrowserData";
+import { fetchAllAuthenticated } from "@/lib/fetchAllAuthenticated";
 import {
   Search,
   Filter,
@@ -33,6 +34,7 @@ import {
 import {
   FacturaVenta,
   GestionCobranza,
+  MantenedorON,
   TipoGestionCobranza,
 } from "@/types/database.types";
 import {
@@ -63,13 +65,23 @@ type TabCobranza = "CARTERA" | "COBRANZAS" | "SEMANAL" | "POR_CLIENTE";
 
 interface GestionCobranzaViewProps {
   initialData: CarteraCobranzaData;
+  initialOnCatalog?: MantenedorON[];
   currentUserName?: string;
+  currentUser?: {
+    id?: string;
+    nombre?: string;
+    usuario?: string;
+    correo?: string;
+    perfil?: string;
+  };
   canManage?: boolean;
 }
 
 export function GestionCobranzaView({
   initialData,
+  initialOnCatalog = [],
   currentUserName = "Usuario Sistema",
+  currentUser,
   canManage = false,
 }: GestionCobranzaViewProps) {
   const router = useRouter();
@@ -88,6 +100,33 @@ export function GestionCobranzaView({
   });
 
   const [localData, setLocalData] = useState<CarteraCobranzaData>(initialData);
+  const [onCatalog, setOnCatalog] = useState<MantenedorON[]>(initialOnCatalog);
+
+  useEffect(() => {
+    if (initialOnCatalog.length > 0) {
+      setOnCatalog(initialOnCatalog);
+    }
+  }, [initialOnCatalog]);
+
+  useEffect(() => {
+    if (initialOnCatalog.length > 0) return;
+    let active = true;
+    (async () => {
+      try {
+        const rows = await fetchAllAuthenticated<MantenedorON>("mantenedor_on", {
+          select: "*",
+        });
+        if (rows.length > 0 && active) {
+          setOnCatalog(rows);
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [initialOnCatalog.length]);
 
   useEffect(() => {
     setLocalData(initialData);
@@ -1177,6 +1216,8 @@ export function GestionCobranzaView({
       {activeTab === "POR_CLIENTE" && (
         <CobranzaPorClienteTab
           facturas={data.facturas}
+          onCatalog={onCatalog}
+          currentUser={currentUser}
           onRegistrarGestion={(factura) => setSelectedFacturaModal(factura)}
         />
       )}
