@@ -90,7 +90,18 @@ interface FacturasVentasTableProps {
   catalogoOn?: MantenedorON[];
   isAdmin?: boolean;
   canManage?: boolean;
+  allowedTabs?: string[];
 }
+
+type VentasViewTab = EstadoDeudaTab | "RESUMEN" | "EMITIDAS_MES";
+
+const VENTAS_TAB_PERM_MAP: Record<VentasViewTab, string> = {
+  PENDIENTES: "pendientes",
+  PAGADAS: "pagadas",
+  FAC_NC: "fac_nc",
+  RESUMEN: "resumen",
+  EMITIDAS_MES: "emitidas_mes",
+};
 
 export function FacturasVentasTable({
   initialResponse,
@@ -98,6 +109,7 @@ export function FacturasVentasTable({
   catalogoOn = [],
   isAdmin = true,
   canManage = false,
+  allowedTabs,
 }: FacturasVentasTableProps) {
   const queryClient = useQueryClient();
 
@@ -121,11 +133,20 @@ export function FacturasVentasTable({
   const [isPending, startTransition] = useTransition();
 
   // Pestaña activa: 1. PENDIENTES | 2. PAGADAS | 3. FAC_NC | 4. RESUMEN | 5. EMITIDAS_MES
+  const initialVentasTab: VentasViewTab =
+    (
+      ["PENDIENTES", "PAGADAS", "FAC_NC", "RESUMEN", "EMITIDAS_MES"] as VentasViewTab[]
+    ).find((t) => !allowedTabs || allowedTabs.includes(VENTAS_TAB_PERM_MAP[t])) ||
+    "PENDIENTES";
+
   const [estadoDeudaTab, setEstadoDeudaTab] =
-    useState<EstadoDeudaTab>("PENDIENTES");
-  const [activeViewTab, setActiveViewTab] = useState<
-    EstadoDeudaTab | "RESUMEN" | "EMITIDAS_MES"
-  >("PENDIENTES");
+    useState<EstadoDeudaTab>(
+      initialVentasTab === "PAGADAS" || initialVentasTab === "FAC_NC"
+        ? initialVentasTab
+        : "PENDIENTES"
+    );
+  const [activeViewTab, setActiveViewTab] =
+    useState<VentasViewTab>(initialVentasTab);
   const [emitidasMesCount, setEmitidasMesCount] = useState<number | undefined>(
     undefined
   );
@@ -784,51 +805,67 @@ export function FacturasVentasTable({
           Pestaña 2: Facturas Pagadas (deuda_cliente == $0 con registros reales en pagos_facturas)
           Pestaña 3: FAC / NC (DTE 61 + Facturas DTE 33 saldadas a $0 por Nota de Crédito sin flujo de caja)
       ===================================================================== */}
-      <SegmentedTabs
-        ariaLabel="Vistas de agrupación"
-        activeTab={activeViewTab}
-        onChange={handleSwitchTab}
-        tabs={[
+      {(() => {
+        const allTabs = [
           {
-            id: "PENDIENTES",
+            id: "PENDIENTES" as VentasViewTab,
             label: "Facturas Pendientes / Deuda",
             icon: Clock,
             count: response.pendientesCount,
           },
           {
-            id: "PAGADAS",
+            id: "PAGADAS" as VentasViewTab,
             label: "Facturas Pagadas",
             icon: CheckCircle2,
             count: response.pagadasCount,
           },
           {
-            id: "FAC_NC",
+            id: "FAC_NC" as VentasViewTab,
             label: "FAC / NC",
             icon: FileDiff,
             count: response.facNcCount ?? 0,
           },
           {
-            id: "RESUMEN",
+            id: "RESUMEN" as VentasViewTab,
             label: "Resumen",
             icon: BarChart3,
             count: resumenFacturas !== null ? resumenClientes.length : undefined,
           },
           {
-            id: "EMITIDAS_MES",
+            id: "EMITIDAS_MES" as VentasViewTab,
             label: "Emitidas del Mes",
             icon: CalendarDays,
             count: emitidasMesCount,
           },
-        ]}
-        rightSlot={
-          (isPending || isLoadingResumen) ? (
-            <span className="inline-flex items-center gap-1 text-xs text-[#E05A10] font-medium pr-2">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              Sincronizando...
-            </span>
-          ) : undefined
+        ].filter(
+          (t) => !allowedTabs || allowedTabs.includes(VENTAS_TAB_PERM_MAP[t.id])
+        );
+
+        if (allTabs.length === 0) {
+          return (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-center text-xs font-medium text-amber-800">
+              No tiene pestañas habilitadas en este submódulo según su perfil de acceso.
+            </div>
+          );
         }
-      />
+
+        return (
+          <SegmentedTabs
+            ariaLabel="Vistas de agrupación"
+            activeTab={activeViewTab}
+            onChange={handleSwitchTab}
+            tabs={allTabs}
+            rightSlot={
+              isPending || isLoadingResumen ? (
+                <span className="inline-flex items-center gap-1 text-xs text-[#E05A10] font-medium pr-2">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Sincronizando...
+                </span>
+              ) : undefined
+            }
+          />
+        );
+      })()}
 
       {/* PESTAÑA 4: RESUMEN POR RAZÓN SOCIAL */}
       {activeViewTab === "RESUMEN" ? (

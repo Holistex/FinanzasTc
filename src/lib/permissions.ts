@@ -103,3 +103,120 @@ export function getModuleAccess(
     isReadOnly: highest === "LECTURA",
   };
 }
+
+export interface SubmoduleTabDef {
+  id: string;
+  label: string;
+}
+
+export const SUBMODULE_TABS: Record<string, SubmoduleTabDef[]> = {
+  gestion_cobranza: [
+    { id: "pendientes", label: "Facturas Pendientes / Cartera" },
+    { id: "historial", label: "Cobranzas / Historial" },
+    { id: "semana", label: "Gestión por Semana" },
+    { id: "cobranza_cliente", label: "Cobranza por Cliente" },
+  ],
+  facturas_ventas: [
+    { id: "pendientes", label: "Facturas Pendientes / Deuda" },
+    { id: "pagadas", label: "Facturas Pagadas" },
+    { id: "fac_nc", label: "FAC / NC" },
+    { id: "resumen", label: "Resumen" },
+    { id: "emitidas_mes", label: "Emitidas del Mes" },
+  ],
+  facturas_compras: [
+    { id: "cartera", label: "Facturas Pendientes / Cartera" },
+    { id: "relacionada", label: "Emp. Relacionada" },
+    { id: "cheques", label: "Cheques" },
+    { id: "factoring", label: "Factoring" },
+    { id: "confirming", label: "Confirming" },
+    { id: "fac_nc", label: "FAC/NC" },
+  ],
+  tesoreria_saldos: [
+    { id: "por_clasificar", label: "Líneas por clasificar" },
+    { id: "clasificados", label: "Movimientos Clasificados" },
+    { id: "abonos", label: "Abonos" },
+  ],
+  garantias_boletas: [
+    { id: "vigentes", label: "Vigentes / Por Renovar" },
+    { id: "vencidas", label: "No Renovadas / Vencidas" },
+  ],
+  garantias_polizas: [
+    { id: "vigentes", label: "Vigentes / Por Renovar" },
+    { id: "vencidas", label: "No Renovadas / Vencidas" },
+  ],
+  litigios_multas: [
+    { id: "pendientes", label: "Pendientes" },
+    { id: "pagadas", label: "Pagadas" },
+  ],
+  litigios_comparendos: [
+    { id: "pendientes", label: "Pendientes" },
+    { id: "pagadas", label: "Pagadas / Acuerdos Saldados" },
+  ],
+  litigios_juicios: [
+    { id: "pendientes", label: "En Tramitación / Pendientes" },
+    { id: "finalizados", label: "Finalizados / Concluidos" },
+  ],
+};
+
+export function getModuleTabKey(moduleId: string): string {
+  return `${moduleId}_tabs`;
+}
+
+/**
+ * Extrae las pestañas permitidas para un submódulo desde un objeto `permisos`.
+ * Si la clave `<moduleId>_tabs` no existe (perfiles previos), habilita todas las pestañas por defecto.
+ */
+export function parseAllowedTabsFromPermisos(
+  permisos: Record<string, unknown> | null | undefined,
+  moduleId: string
+): string[] {
+  const tabsDef = SUBMODULE_TABS[moduleId];
+  if (!tabsDef || tabsDef.length === 0) return [];
+
+  const validIds = new Set(tabsDef.map((t) => t.id));
+  const raw = permisos?.[getModuleTabKey(moduleId)];
+
+  if (raw === undefined || raw === null) {
+    return tabsDef.map((t) => t.id);
+  }
+
+  if (Array.isArray(raw)) {
+    return raw.map((item) => String(item).trim()).filter((id) => validIds.has(id));
+  }
+
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed === "") return [];
+    return trimmed
+      .split(",")
+      .map((s) => s.trim())
+      .filter((id) => validIds.has(id));
+  }
+
+  return tabsDef.map((t) => t.id);
+}
+
+/**
+ * Devuelve los IDs de pestañas internas habilitadas para el usuario en un submódulo dado.
+ */
+export function getAllowedTabsForModule(
+  user: UserAccessSubject | null | undefined,
+  moduleId: string,
+  fallbackModuleKeys: string[] = []
+): string[] {
+  const tabsDef = SUBMODULE_TABS[moduleId];
+  if (!tabsDef || tabsDef.length === 0) return [];
+  if (!user) return [];
+
+  const perfil = String(user.tipo_perfil || user.perfil || "")
+    .trim()
+    .toUpperCase();
+  if (user.esAdmin || perfil === "ADMINISTRADOR") {
+    return tabsDef.map((t) => t.id);
+  }
+
+  const { canView } = getModuleAccess(user, [moduleId, ...fallbackModuleKeys]);
+  if (!canView) return [];
+
+  return parseAllowedTabsFromPermisos(user.permisos, moduleId);
+}

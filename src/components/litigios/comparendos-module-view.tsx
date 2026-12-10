@@ -58,11 +58,17 @@ const PlanCuotasModal = dynamic(
 
 type ComparendosTab = "PENDIENTES" | "PAGADAS";
 
+const COMPARENDOS_TAB_PERM_MAP: Record<ComparendosTab, string> = {
+  PENDIENTES: "pendientes",
+  PAGADAS: "pagadas",
+};
+
 interface ComparendosModuleViewProps {
   initialItems: LitigioComparendo[];
   initialKpis: LitigiosComparendosKpis;
   bancos?: Array<{ id: string; nombre: string }>;
   canManage?: boolean;
+  allowedTabs?: string[];
 }
 
 export function ComparendosModuleView({
@@ -70,6 +76,7 @@ export function ComparendosModuleView({
   initialKpis,
   bancos = [],
   canManage = true,
+  allowedTabs,
 }: ComparendosModuleViewProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -114,7 +121,25 @@ export function ComparendosModuleView({
   const kpis = queryData?.kpis ?? localData.kpis;
 
   // Pestañas (Tabs): PENDIENTES vs PAGADAS / ACUERDOS SALDADOS
-  const [activeTab, setActiveTab] = useState<ComparendosTab>("PENDIENTES");
+  const initialComparendosTab: ComparendosTab =
+    (["PENDIENTES", "PAGADAS"] as ComparendosTab[]).find(
+      (t) => !allowedTabs || allowedTabs.includes(COMPARENDOS_TAB_PERM_MAP[t])
+    ) || "PENDIENTES";
+  const [activeTab, setActiveTab] =
+    useState<ComparendosTab>(initialComparendosTab);
+
+  useEffect(() => {
+    if (!allowedTabs) return;
+    const firstAllowed = (["PENDIENTES", "PAGADAS"] as ComparendosTab[]).find(
+      (t) => allowedTabs.includes(COMPARENDOS_TAB_PERM_MAP[t])
+    );
+    if (
+      firstAllowed &&
+      !allowedTabs.includes(COMPARENDOS_TAB_PERM_MAP[activeTab])
+    ) {
+      setActiveTab(firstAllowed);
+    }
+  }, [allowedTabs, activeTab]);
 
   // Filtros de búsqueda
   const [searchQuery, setSearchQuery] = useState("");
@@ -463,53 +488,76 @@ export function ComparendosModuleView({
 
       {/* 3. Pestañas de Estado (Tabs): PENDIENTES vs PAGADAS / ACUERDOS SALDADOS */}
       <div className="flex items-center justify-between border-b border-slate-200">
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setActiveTab("PENDIENTES")}
-            className={cn(
-              "flex items-center gap-2 px-4 py-2.5 text-xs font-bold border-b-2 transition-all",
-              activeTab === "PENDIENTES"
-                ? "border-[#E05A10] text-[#E05A10]"
-                : "border-transparent text-slate-500 hover:text-slate-800"
-            )}
-          >
-            <Clock className="h-3.5 w-3.5" />
-            <span>PENDIENTES</span>
-            <span
-              className={cn(
-                "px-2 py-0.5 rounded-full text-[10px] font-bold",
-                activeTab === "PENDIENTES"
-                  ? "bg-[#E05A10]/10 text-[#E05A10]"
-                  : "bg-slate-100 text-slate-600"
-              )}
-            >
-              {pendientesTabCount}
-            </span>
-          </button>
+        {(() => {
+          const showPendientes =
+            !allowedTabs ||
+            allowedTabs.includes(COMPARENDOS_TAB_PERM_MAP.PENDIENTES);
+          const showPagadas =
+            !allowedTabs ||
+            allowedTabs.includes(COMPARENDOS_TAB_PERM_MAP.PAGADAS);
 
-          <button
-            onClick={() => setActiveTab("PAGADAS")}
-            className={cn(
-              "flex items-center gap-2 px-4 py-2.5 text-xs font-bold border-b-2 transition-all",
-              activeTab === "PAGADAS"
-                ? "border-emerald-600 text-emerald-700"
-                : "border-transparent text-slate-500 hover:text-slate-800"
-            )}
-          >
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            <span>PAGADAS / ACUERDOS SALDADOS</span>
-            <span
-              className={cn(
-                "px-2 py-0.5 rounded-full text-[10px] font-bold",
-                activeTab === "PAGADAS"
-                  ? "bg-emerald-100 text-emerald-800"
-                  : "bg-slate-100 text-slate-600"
+          if (!showPendientes && !showPagadas) {
+            return (
+              <div className="text-xs font-medium text-amber-800 py-2">
+                No tiene pestañas habilitadas en este submódulo según su perfil de acceso.
+              </div>
+            );
+          }
+
+          return (
+            <div className="flex items-center gap-2">
+              {showPendientes && (
+                <button
+                  onClick={() => setActiveTab("PENDIENTES")}
+                  className={cn(
+                    "flex items-center gap-2 px-4 py-2.5 text-xs font-bold border-b-2 transition-all",
+                    activeTab === "PENDIENTES"
+                      ? "border-[#E05A10] text-[#E05A10]"
+                      : "border-transparent text-slate-500 hover:text-slate-800"
+                  )}
+                >
+                  <Clock className="h-3.5 w-3.5" />
+                  <span>PENDIENTES</span>
+                  <span
+                    className={cn(
+                      "px-2 py-0.5 rounded-full text-[10px] font-bold",
+                      activeTab === "PENDIENTES"
+                        ? "bg-[#E05A10]/10 text-[#E05A10]"
+                        : "bg-slate-100 text-slate-600"
+                    )}
+                  >
+                    {pendientesTabCount}
+                  </span>
+                </button>
               )}
-            >
-              {saldadosTabCount}
-            </span>
-          </button>
-        </div>
+
+              {showPagadas && (
+                <button
+                  onClick={() => setActiveTab("PAGADAS")}
+                  className={cn(
+                    "flex items-center gap-2 px-4 py-2.5 text-xs font-bold border-b-2 transition-all",
+                    activeTab === "PAGADAS"
+                      ? "border-emerald-600 text-emerald-700"
+                      : "border-transparent text-slate-500 hover:text-slate-800"
+                  )}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>PAGADAS / ACUERDOS SALDADOS</span>
+                  <span
+                    className={cn(
+                      "px-2 py-0.5 rounded-full text-[10px] font-bold",
+                      activeTab === "PAGADAS"
+                        ? "bg-emerald-100 text-emerald-800"
+                        : "bg-slate-100 text-slate-600"
+                    )}
+                  >
+                    {saldadosTabCount}
+                  </span>
+                </button>
+              )}
+            </div>
+          );
+        })()}
 
         {isPending && (
           <div className="flex items-center gap-1.5 text-xs text-slate-400">

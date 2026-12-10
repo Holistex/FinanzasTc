@@ -54,7 +54,13 @@ interface MultasModuleViewProps {
   ) => Promise<{ items: LitigioMulta[]; kpis: LitigiosMultasKpis }>;
   onUpsertAction: (data: any) => Promise<{ success: boolean; data?: LitigioMulta; error?: string }>;
   canManage?: boolean;
+  allowedTabs?: string[];
 }
+
+const MULTAS_TAB_PERM_MAP: Record<MultasTab, string> = {
+  PENDIENTES: "pendientes",
+  PAGADAS: "pagadas",
+};
 
 export function MultasModuleView({
   initialItems,
@@ -62,6 +68,7 @@ export function MultasModuleView({
   onFetchAction,
   onUpsertAction,
   canManage = true,
+  allowedTabs,
 }: MultasModuleViewProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -114,7 +121,21 @@ export function MultasModuleView({
   );
 
   // Tabs: "PENDIENTES" vs "PAGADAS"
-  const [activeTab, setActiveTab] = useState<MultasTab>("PENDIENTES");
+  const initialMultasTab: MultasTab =
+    (["PENDIENTES", "PAGADAS"] as MultasTab[]).find(
+      (t) => !allowedTabs || allowedTabs.includes(MULTAS_TAB_PERM_MAP[t])
+    ) || "PENDIENTES";
+  const [activeTab, setActiveTab] = useState<MultasTab>(initialMultasTab);
+
+  useEffect(() => {
+    if (!allowedTabs) return;
+    const firstAllowed = (["PENDIENTES", "PAGADAS"] as MultasTab[]).find((t) =>
+      allowedTabs.includes(MULTAS_TAB_PERM_MAP[t])
+    );
+    if (firstAllowed && !allowedTabs.includes(MULTAS_TAB_PERM_MAP[activeTab])) {
+      setActiveTab(firstAllowed);
+    }
+  }, [allowedTabs, activeTab]);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState("");
@@ -651,53 +672,74 @@ export function MultasModuleView({
       </div>
 
       {/* 3. Pestañas de Estado con Línea Inferior de Acento Naranja */}
-      <div className="flex items-center gap-2 border-b border-slate-200">
-        <button
-          onClick={() => setActiveTab("PENDIENTES")}
-          className={cn(
-            "flex items-center gap-2.5 py-3 px-4 text-xs font-bold border-b-2 transition-all cursor-pointer",
-            activeTab === "PENDIENTES"
-              ? "border-[#E05A10] text-[#E05A10] bg-orange-50/30"
-              : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
-          )}
-        >
-          <Clock className="h-4 w-4" />
-          <span>Pendientes</span>
-          <span
-            className={cn(
-              "px-2 py-0.5 rounded-full text-[11px] font-mono font-bold",
-              activeTab === "PENDIENTES"
-                ? "bg-[#E05A10] text-white"
-                : "bg-slate-100 text-slate-600"
-            )}
-          >
-            {pendientesCount}
-          </span>
-        </button>
+      {(() => {
+        const showPendientes =
+          !allowedTabs || allowedTabs.includes(MULTAS_TAB_PERM_MAP.PENDIENTES);
+        const showPagadas =
+          !allowedTabs || allowedTabs.includes(MULTAS_TAB_PERM_MAP.PAGADAS);
 
-        <button
-          onClick={() => setActiveTab("PAGADAS")}
-          className={cn(
-            "flex items-center gap-2.5 py-3 px-4 text-xs font-bold border-b-2 transition-all cursor-pointer",
-            activeTab === "PAGADAS"
-              ? "border-emerald-600 text-emerald-700 bg-emerald-50/30"
-              : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
-          )}
-        >
-          <CheckCircle2 className="h-4 w-4" />
-          <span>Pagadas</span>
-          <span
-            className={cn(
-              "px-2 py-0.5 rounded-full text-[11px] font-mono font-bold",
-              activeTab === "PAGADAS"
-                ? "bg-emerald-600 text-white"
-                : "bg-slate-100 text-slate-600"
+        if (!showPendientes && !showPagadas) {
+          return (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-center text-xs font-medium text-amber-800">
+              No tiene pestañas habilitadas en este submódulo según su perfil de acceso.
+            </div>
+          );
+        }
+
+        return (
+          <div className="flex items-center gap-2 border-b border-slate-200">
+            {showPendientes && (
+              <button
+                onClick={() => setActiveTab("PENDIENTES")}
+                className={cn(
+                  "flex items-center gap-2.5 py-3 px-4 text-xs font-bold border-b-2 transition-all cursor-pointer",
+                  activeTab === "PENDIENTES"
+                    ? "border-[#E05A10] text-[#E05A10] bg-orange-50/30"
+                    : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
+                )}
+              >
+                <Clock className="h-4 w-4" />
+                <span>Pendientes</span>
+                <span
+                  className={cn(
+                    "px-2 py-0.5 rounded-full text-[11px] font-mono font-bold",
+                    activeTab === "PENDIENTES"
+                      ? "bg-[#E05A10] text-white"
+                      : "bg-slate-100 text-slate-600"
+                  )}
+                >
+                  {pendientesCount}
+                </span>
+              </button>
             )}
-          >
-            {pagadasCount}
-          </span>
-        </button>
-      </div>
+
+            {showPagadas && (
+              <button
+                onClick={() => setActiveTab("PAGADAS")}
+                className={cn(
+                  "flex items-center gap-2.5 py-3 px-4 text-xs font-bold border-b-2 transition-all cursor-pointer",
+                  activeTab === "PAGADAS"
+                    ? "border-emerald-600 text-emerald-700 bg-emerald-50/30"
+                    : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
+                )}
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                <span>Pagadas</span>
+                <span
+                  className={cn(
+                    "px-2 py-0.5 rounded-full text-[11px] font-mono font-bold",
+                    activeTab === "PAGADAS"
+                      ? "bg-emerald-600 text-white"
+                      : "bg-slate-100 text-slate-600"
+                  )}
+                >
+                  {pagadasCount}
+                </span>
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
       {/* 4. Barra de Búsqueda y Filtros en Fondo Blanco */}
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3">

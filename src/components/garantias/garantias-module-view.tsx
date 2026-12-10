@@ -141,7 +141,13 @@ interface GarantiasModuleViewProps {
   ) => Promise<HistorialRenovacionGarantia[]>;
   canManage?: boolean;
   isAdmin?: boolean;
+  allowedTabs?: string[];
 }
+
+const GARANTIAS_TAB_PERM_MAP: Record<GarantiasTab, string> = {
+  VIGENTES: "vigentes",
+  VENCIDAS: "vencidas",
+};
 
 export function formatMonedaGarantia(monto: number, moneda: MonedaGarantia = "UF"): string {
   if (moneda === "CLP") return formatCLP(monto);
@@ -175,6 +181,7 @@ export function GarantiasModuleView({
   onGetHistorialAction,
   canManage = true,
   isAdmin = false,
+  allowedTabs,
 }: GarantiasModuleViewProps) {
   const isBoleta = tipo === "BOLETA";
   const entityTitle = isBoleta ? "Boletas de Garantía" : "Pólizas de Garantía";
@@ -324,7 +331,24 @@ export function GarantiasModuleView({
   const kpis = queryData?.kpis ?? localData.kpis;
 
   // Tabs state: "VIGENTES" (Vigentes / Por Renovar) vs "VENCIDAS" (No Renovadas / Vencidas)
-  const [activeTab, setActiveTab] = useState<GarantiasTab>("VIGENTES");
+  const initialGarantiasTab: GarantiasTab =
+    (["VIGENTES", "VENCIDAS"] as GarantiasTab[]).find(
+      (t) => !allowedTabs || allowedTabs.includes(GARANTIAS_TAB_PERM_MAP[t])
+    ) || "VIGENTES";
+  const [activeTab, setActiveTab] = useState<GarantiasTab>(initialGarantiasTab);
+
+  useEffect(() => {
+    if (!allowedTabs) return;
+    const firstAllowed = (["VIGENTES", "VENCIDAS"] as GarantiasTab[]).find((t) =>
+      allowedTabs.includes(GARANTIAS_TAB_PERM_MAP[t])
+    );
+    if (
+      firstAllowed &&
+      !allowedTabs.includes(GARANTIAS_TAB_PERM_MAP[activeTab])
+    ) {
+      setActiveTab(firstAllowed);
+    }
+  }, [allowedTabs, activeTab]);
 
   // Filters state
   const [searchQuery, setSearchQuery] = useState("");
@@ -1080,53 +1104,74 @@ export function GarantiasModuleView({
       </div>
 
       {/* 3. Pestañas de Estado e Historial (IMG 2) */}
-      <div className="flex items-center gap-2 border-b border-slate-200">
-        <button
-          onClick={() => setActiveTab("VIGENTES")}
-          className={cn(
-            "flex items-center gap-2.5 py-3 px-4 text-xs font-bold border-b-2 transition-all cursor-pointer",
-            activeTab === "VIGENTES"
-              ? "border-[#E05A10] text-[#E05A10] bg-orange-50/30"
-              : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
-          )}
-        >
-          <CheckCircle2 className="h-4 w-4" />
-          <span>Vigentes / Por Renovar</span>
-          <span
-            className={cn(
-              "px-2 py-0.5 rounded-full text-[11px] font-mono font-bold",
-              activeTab === "VIGENTES"
-                ? "bg-[#E05A10] text-white"
-                : "bg-slate-100 text-slate-600"
-            )}
-          >
-            {countVigentes}
-          </span>
-        </button>
+      {(() => {
+        const showVigentes =
+          !allowedTabs || allowedTabs.includes(GARANTIAS_TAB_PERM_MAP.VIGENTES);
+        const showVencidas =
+          !allowedTabs || allowedTabs.includes(GARANTIAS_TAB_PERM_MAP.VENCIDAS);
 
-        <button
-          onClick={() => setActiveTab("VENCIDAS")}
-          className={cn(
-            "flex items-center gap-2.5 py-3 px-4 text-xs font-bold border-b-2 transition-all cursor-pointer",
-            activeTab === "VENCIDAS"
-              ? "border-rose-600 text-rose-700 bg-rose-50/30"
-              : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
-          )}
-        >
-          <History className="h-4 w-4" />
-          <span>No Renovadas / Vencidas</span>
-          <span
-            className={cn(
-              "px-2 py-0.5 rounded-full text-[11px] font-mono font-bold",
-              activeTab === "VENCIDAS"
-                ? "bg-rose-600 text-white"
-                : "bg-slate-100 text-slate-600"
+        if (!showVigentes && !showVencidas) {
+          return (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-center text-xs font-medium text-amber-800">
+              No tiene pestañas habilitadas en este submódulo según su perfil de acceso.
+            </div>
+          );
+        }
+
+        return (
+          <div className="flex items-center gap-2 border-b border-slate-200">
+            {showVigentes && (
+              <button
+                onClick={() => setActiveTab("VIGENTES")}
+                className={cn(
+                  "flex items-center gap-2.5 py-3 px-4 text-xs font-bold border-b-2 transition-all cursor-pointer",
+                  activeTab === "VIGENTES"
+                    ? "border-[#E05A10] text-[#E05A10] bg-orange-50/30"
+                    : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
+                )}
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                <span>Vigentes / Por Renovar</span>
+                <span
+                  className={cn(
+                    "px-2 py-0.5 rounded-full text-[11px] font-mono font-bold",
+                    activeTab === "VIGENTES"
+                      ? "bg-[#E05A10] text-white"
+                      : "bg-slate-100 text-slate-600"
+                  )}
+                >
+                  {countVigentes}
+                </span>
+              </button>
             )}
-          >
-            {countVencidas}
-          </span>
-        </button>
-      </div>
+
+            {showVencidas && (
+              <button
+                onClick={() => setActiveTab("VENCIDAS")}
+                className={cn(
+                  "flex items-center gap-2.5 py-3 px-4 text-xs font-bold border-b-2 transition-all cursor-pointer",
+                  activeTab === "VENCIDAS"
+                    ? "border-rose-600 text-rose-700 bg-rose-50/30"
+                    : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
+                )}
+              >
+                <History className="h-4 w-4" />
+                <span>No Renovadas / Vencidas</span>
+                <span
+                  className={cn(
+                    "px-2 py-0.5 rounded-full text-[11px] font-mono font-bold",
+                    activeTab === "VENCIDAS"
+                      ? "bg-rose-600 text-white"
+                      : "bg-slate-100 text-slate-600"
+                  )}
+                >
+                  {countVencidas}
+                </span>
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
       {/* 4. Filtros y Barra de Herramientas */}
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3">

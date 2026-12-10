@@ -2,7 +2,7 @@ import { getLitigiosComparendosAction } from "@/actions/litigios.actions";
 import { getBancosAction } from "@/actions/mantenedores.actions";
 import { ComparendosModuleView } from "@/components/litigios/comparendos-module-view";
 import { getServerUserSession } from "@/lib/auth/session";
-import { getModuleAccess } from "@/lib/permissions";
+import { getModuleAccess, getAllowedTabsForModule } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -18,6 +18,9 @@ export default async function RegLitigiosComparendosPage() {
     "litigios_comparendos",
     "reg_litigios",
   ]);
+  const allowedTabs = getAllowedTabsForModule(session, "litigios_comparendos", [
+    "reg_litigios",
+  ]);
 
   return (
     <ComparendosModuleView
@@ -25,6 +28,7 @@ export default async function RegLitigiosComparendosPage() {
       initialKpis={kpis}
       bancos={bancos}
       canManage={canManage}
+      allowedTabs={allowedTabs}
     />
   );
 }

@@ -6,7 +6,7 @@ import {
 } from "@/actions/litigios.actions";
 import { JuiciosModuleView } from "@/components/litigios/juicios-module-view";
 import { getServerUserSession } from "@/lib/auth/session";
-import { getModuleAccess } from "@/lib/permissions";
+import { getModuleAccess, getAllowedTabsForModule } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -21,6 +21,9 @@ export default async function RegLitigiosJuiciosPage() {
     "litigios_juicios",
     "reg_litigios",
   ]);
+  const allowedTabs = getAllowedTabsForModule(session, "litigios_juicios", [
+    "reg_litigios",
+  ]);
 
   return (
     <JuiciosModuleView
@@ -31,6 +34,7 @@ export default async function RegLitigiosJuiciosPage() {
       onUpsertAudienciaAction={upsertAudienciaJuicioAction}
       onDeleteAudienciaAction={deleteAudienciaJuicioAction}
       canManage={canManage}
+      allowedTabs={allowedTabs}
     />
   );
 }

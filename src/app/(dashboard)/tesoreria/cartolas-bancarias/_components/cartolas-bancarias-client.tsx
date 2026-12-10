@@ -48,9 +48,16 @@ interface CartolasBancariasClientProps {
   initialData: CartolasTesoreriaResponse;
   isAdmin?: boolean;
   canManage?: boolean;
+  allowedTabs?: string[];
 }
 
 type ActiveTab = "PENDIENTES" | "CLASIFICADOS" | "ABONOS";
+
+const TESORERIA_TAB_PERM_MAP: Record<ActiveTab, string> = {
+  PENDIENTES: "por_clasificar",
+  CLASIFICADOS: "clasificados",
+  ABONOS: "abonos",
+};
 
 const ITEMS_PER_PAGE = GLOBAL_PAGE_SIZE;
 
@@ -58,6 +65,7 @@ export function CartolasBancariasClient({
   initialData,
   isAdmin = false,
   canManage = false,
+  allowedTabs,
 }: CartolasBancariasClientProps) {
   const router = useRouter();
   const [lineas, setLineas] = useState<CartolaLinea[]>(initialData.lineas);
@@ -65,7 +73,24 @@ export function CartolasBancariasClient({
   const [tiposPago, setTiposPago] = useState<MantenedorTipoPago[]>(
     initialData.tiposPago
   );
-  const [activeTab, setActiveTab] = useState<ActiveTab>("PENDIENTES");
+  const initialTesoreriaTab: ActiveTab =
+    (["PENDIENTES", "CLASIFICADOS", "ABONOS"] as ActiveTab[]).find(
+      (t) => !allowedTabs || allowedTabs.includes(TESORERIA_TAB_PERM_MAP[t])
+    ) || "PENDIENTES";
+  const [activeTab, setActiveTab] = useState<ActiveTab>(initialTesoreriaTab);
+
+  React.useEffect(() => {
+    if (!allowedTabs) return;
+    const firstAllowed = (
+      ["PENDIENTES", "CLASIFICADOS", "ABONOS"] as ActiveTab[]
+    ).find((t) => allowedTabs.includes(TESORERIA_TAB_PERM_MAP[t]));
+    if (
+      firstAllowed &&
+      !allowedTabs.includes(TESORERIA_TAB_PERM_MAP[activeTab])
+    ) {
+      setActiveTab(firstAllowed);
+    }
+  }, [allowedTabs, activeTab]);
   const [isPending, startTransition] = useTransition();
   const [savingLineaId, setSavingLineaId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -721,34 +746,49 @@ export function CartolasBancariasClient({
       </div>
 
       {/* 3. PESTAÑAS DE NAVEGACIÓN SUPERIOR (TABS CON CONTADORES EN TIEMPO REAL) */}
-      <SegmentedTabs
-        ariaLabel="Vistas de cartolas bancarias"
-        activeTab={activeTab}
-        onChange={(tab) => {
-          setActiveTab(tab);
-          setSelectedRowIds([]);
-        }}
-        tabs={[
+      {(() => {
+        const allTabs = [
           {
-            id: "PENDIENTES",
+            id: "PENDIENTES" as ActiveTab,
             label: "Líneas por clasificar",
             icon: Clock,
             count: lineasPorClasificar.length,
           },
           {
-            id: "CLASIFICADOS",
+            id: "CLASIFICADOS" as ActiveTab,
             label: "Movimientos Clasificados",
             icon: CheckCircle2,
             count: movimientosClasificados.length,
           },
           {
-            id: "ABONOS",
+            id: "ABONOS" as ActiveTab,
             label: "Abonos",
             icon: ArrowUpRight,
             count: abonosLineas.length,
           },
-        ]}
-        rightSlot={
+        ].filter(
+          (t) =>
+            !allowedTabs || allowedTabs.includes(TESORERIA_TAB_PERM_MAP[t.id])
+        );
+
+        if (allTabs.length === 0) {
+          return (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-center text-xs font-medium text-amber-800">
+              No tiene pestañas habilitadas en este submódulo según su perfil de acceso.
+            </div>
+          );
+        }
+
+        return (
+          <SegmentedTabs
+            ariaLabel="Vistas de cartolas bancarias"
+            activeTab={activeTab}
+            onChange={(tab) => {
+              setActiveTab(tab);
+              setSelectedRowIds([]);
+            }}
+            tabs={allTabs}
+            rightSlot={
           <div className="text-xs text-slate-500">
           {activeTab === "PENDIENTES" ? (
             <span>
@@ -768,6 +808,8 @@ export function CartolasBancariasClient({
           </div>
         }
       />
+        );
+      })()}
 
       {/* 4. BARRA DE FILTROS SUPERIORES */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">

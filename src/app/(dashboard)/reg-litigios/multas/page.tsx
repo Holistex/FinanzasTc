@@ -4,7 +4,7 @@ import {
 } from "@/actions/litigios.actions";
 import { MultasModuleView } from "@/components/litigios/multas-module-view";
 import { getServerUserSession } from "@/lib/auth/session";
-import { getModuleAccess } from "@/lib/permissions";
+import { getModuleAccess, getAllowedTabsForModule } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -19,6 +19,9 @@ export default async function RegLitigiosMultasPage() {
     "litigios_multas",
     "reg_litigios",
   ]);
+  const allowedTabs = getAllowedTabsForModule(session, "litigios_multas", [
+    "reg_litigios",
+  ]);
 
   return (
     <MultasModuleView
@@ -27,6 +30,7 @@ export default async function RegLitigiosMultasPage() {
       onFetchAction={getLitigiosMultasAction}
       onUpsertAction={upsertLitigioMultaAction}
       canManage={canManage}
+      allowedTabs={allowedTabs}
     />
   );
 }

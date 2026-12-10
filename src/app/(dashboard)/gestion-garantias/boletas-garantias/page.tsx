@@ -13,7 +13,7 @@ import { getMantenedorOnAction } from "@/actions/mantenedor-on.actions";
 import { getBancosAction } from "@/actions/mantenedores.actions";
 import { GarantiasModuleView } from "@/components/garantias/garantias-module-view";
 import { getServerUserSession } from "@/lib/auth/session";
-import { getModuleAccess } from "@/lib/permissions";
+import { getModuleAccess, getAllowedTabsForModule } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -38,6 +38,9 @@ export default async function BoletasGarantiasPage() {
   ]);
 
   const { canManage } = getModuleAccess(session, ["garantias_boletas"]);
+  const allowedTabs = getAllowedTabsForModule(session, "garantias_boletas", [
+    "gestion_garantias",
+  ]);
   const esAdministrador =
     String(
       (session as any)?.tipo_perfil ||
@@ -64,6 +67,7 @@ export default async function BoletasGarantiasPage() {
       onGetHistorialAction={getHistorialRenovacionesAction}
       canManage={canManage}
       isAdmin={esAdministrador}
+      allowedTabs={allowedTabs}
     />
   );
 }

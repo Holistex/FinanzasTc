@@ -81,7 +81,7 @@ import {
 } from "@/lib/utils";
 import dynamic from "next/dynamic";
 import { TensaconUserSession } from "@/lib/auth/session";
-import { getModuleAccess } from "@/lib/permissions";
+import { getModuleAccess, getAllowedTabsForModule } from "@/lib/permissions";
 
 // Code-splitting y carga diferida (lazy loading) de modales pesados que usan PapaParse
 const CsvImportComprasModal = dynamic(
@@ -444,8 +444,57 @@ export function FacturasComprasTable({
   const [isPending, startTransition] = useTransition();
   const [reversingFacturaId, setReversingFacturaId] = useState<string | null>(null);
 
-  // Pestañas Principales: 5 Pestañas segmentadas por estado de pago
-  const [activeTab, setActiveTab] = useState<TabCompras>("CARTERA");
+  // Pestañas Principales: 6 Pestañas segmentadas por estado de pago
+  const allowedTabs = useMemo(
+    () =>
+      userSession
+        ? getAllowedTabsForModule(userSession, "facturas_compras", [
+            "compras_global",
+          ])
+        : undefined,
+    [userSession]
+  );
+
+  const COMPRAS_TAB_PERM_MAP: Record<TabCompras, string> = {
+    CARTERA: "cartera",
+    EMP_RELACIONADA: "relacionada",
+    CHEQUES: "cheques",
+    FACTORING: "factoring",
+    CONFIRMING: "confirming",
+    FAC_NC: "fac_nc",
+  };
+
+  const initialComprasTab: TabCompras =
+    (
+      [
+        "CARTERA",
+        "EMP_RELACIONADA",
+        "CHEQUES",
+        "FACTORING",
+        "CONFIRMING",
+        "FAC_NC",
+      ] as TabCompras[]
+    ).find((t) => !allowedTabs || allowedTabs.includes(COMPRAS_TAB_PERM_MAP[t])) ||
+    "CARTERA";
+
+  const [activeTab, setActiveTab] = useState<TabCompras>(initialComprasTab);
+
+  useEffect(() => {
+    if (!allowedTabs) return;
+    const firstAllowed = (
+      [
+        "CARTERA",
+        "EMP_RELACIONADA",
+        "CHEQUES",
+        "FACTORING",
+        "CONFIRMING",
+        "FAC_NC",
+      ] as TabCompras[]
+    ).find((t) => allowedTabs.includes(COMPRAS_TAB_PERM_MAP[t]));
+    if (firstAllowed && !allowedTabs.includes(COMPRAS_TAB_PERM_MAP[activeTab])) {
+      setActiveTab(firstAllowed);
+    }
+  }, [allowedTabs, activeTab]);
   const [subTabFacNc, setSubTabFacNc] = useState<SubTabFacNc>("TODOS");
 
   // Filtros
@@ -1280,50 +1329,64 @@ export function FacturasComprasTable({
         </div>
       </div>
 
-      {/* 2. Pestañas de Navegación del Módulo (5 Pestañas) */}
-      <SegmentedTabs
-        ariaLabel="Vistas de facturas de compras"
-        activeTab={activeTab}
-        onChange={setActiveTab}
-        tabs={[
+      {/* 2. Pestañas de Navegación del Módulo */}
+      {(() => {
+        const allTabs = [
           {
-            id: "CARTERA",
+            id: "CARTERA" as TabCompras,
             label: "Facturas Pendientes / Cartera",
             icon: Building2,
             count: facturasCartera.length,
           },
           {
-            id: "EMP_RELACIONADA",
+            id: "EMP_RELACIONADA" as TabCompras,
             label: "Emp. Relacionada",
             icon: Building2,
             count: facturasEmpRelacionada.length,
           },
           {
-            id: "CHEQUES",
+            id: "CHEQUES" as TabCompras,
             label: "Cheques",
             icon: Banknote,
             count: chequesConsolidados.length,
           },
           {
-            id: "FACTORING",
+            id: "FACTORING" as TabCompras,
             label: "Factoring",
             icon: Layers,
             count: facturasFactoring.length,
           },
           {
-            id: "CONFIRMING",
+            id: "CONFIRMING" as TabCompras,
             label: "Confirming",
             icon: CreditCard,
             count: facturasConfirming.length,
           },
           {
-            id: "FAC_NC",
+            id: "FAC_NC" as TabCompras,
             label: "FAC/NC",
             icon: FileDiff,
             count: facturasFacNc.length,
           },
-        ]}
-        rightSlot={
+        ].filter(
+          (t) => !allowedTabs || allowedTabs.includes(COMPRAS_TAB_PERM_MAP[t.id])
+        );
+
+        if (allTabs.length === 0) {
+          return (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-center text-xs font-medium text-amber-800">
+              No tiene pestañas habilitadas en este submódulo según su perfil de acceso.
+            </div>
+          );
+        }
+
+        return (
+          <SegmentedTabs
+            ariaLabel="Vistas de facturas de compras"
+            activeTab={activeTab}
+            onChange={setActiveTab}
+            tabs={allTabs}
+            rightSlot={
           esAdministrador ? (
             <div className="flex items-center gap-2 shrink-0">
               <button
@@ -1347,6 +1410,8 @@ export function FacturasComprasTable({
           ) : undefined
         }
       />
+        );
+      })()}
 
       {/* 3. Barra de Herramientas y Filtros */}
       <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm sm:flex-row sm:items-center sm:justify-between">

@@ -29,6 +29,11 @@ import {
   PerfilUsuario,
 } from "@/types/database.types";
 import {
+  SUBMODULE_TABS,
+  getModuleTabKey,
+  parseAllowedTabsFromPermisos,
+} from "@/lib/permissions";
+import {
   savePerfilAction,
   deletePerfilAction,
   getPerfilesAction,
@@ -161,6 +166,7 @@ export function PerfilesView({
   const [nombre, setNombre] = useState("");
   const [descripcion, setDescripcion] = useState("");
   const [permisos, setPermisos] = useState<Record<string, NivelPermiso>>({});
+  const [tabPermisos, setTabPermisos] = useState<Record<string, string[]>>({});
   const [formError, setFormError] = useState<string | null>(null);
 
   // Modal de Confirmación de Eliminación
@@ -201,10 +207,15 @@ export function PerfilesView({
     setNombre("");
     setDescripcion("");
     const defaultPerms: Record<string, NivelPermiso> = {};
+    const defaultTabs: Record<string, string[]> = {};
     for (const m of MODULES_LIST) {
       defaultPerms[m.id] = "SIN_ACCESO";
+      if (SUBMODULE_TABS[m.id]) {
+        defaultTabs[m.id] = SUBMODULE_TABS[m.id].map((t) => t.id);
+      }
     }
     setPermisos(defaultPerms);
+    setTabPermisos(defaultTabs);
     setFormError(null);
     setModalAbierto(true);
   };
@@ -215,9 +226,18 @@ export function PerfilesView({
     setEditandoPerfil(perfilActualizado);
     setNombre(perfilActualizado.nombre_perfil);
     setDescripcion(perfilActualizado.descripcion || "");
-    setPermisos(
-      buildNormalizedPermisosMatrix(parseRawPermisos(perfilActualizado.permisos))
-    );
+    const rawPerms = parseRawPermisos(perfilActualizado.permisos);
+    const matrix = buildNormalizedPermisosMatrix(rawPerms);
+    const modPerms: Record<string, NivelPermiso> = {};
+    const nextTabs: Record<string, string[]> = {};
+    for (const m of MODULES_LIST) {
+      modPerms[m.id] = (matrix[m.id] as NivelPermiso) || "SIN_ACCESO";
+      if (SUBMODULE_TABS[m.id]) {
+        nextTabs[m.id] = parseAllowedTabsFromPermisos(rawPerms, m.id);
+      }
+    }
+    setPermisos(modPerms);
+    setTabPermisos(nextTabs);
     setFormError(null);
     setModalAbierto(true);
   };
@@ -228,15 +248,53 @@ export function PerfilesView({
       ...prev,
       [moduloId]: nivel,
     }));
+    if (nivel !== "SIN_ACCESO" && SUBMODULE_TABS[moduloId]) {
+      setTabPermisos((prev) => {
+        if (prev[moduloId] !== undefined) return prev;
+        return {
+          ...prev,
+          [moduloId]: SUBMODULE_TABS[moduloId].map((t) => t.id),
+        };
+      });
+    }
+  };
+
+  // Toggle de una pestaña interna
+  const toggleTabPermiso = (moduloId: string, tabId: string) => {
+    setTabPermisos((prev) => {
+      const current =
+        prev[moduloId] ?? SUBMODULE_TABS[moduloId]?.map((t) => t.id) ?? [];
+      const exists = current.includes(tabId);
+      const next = exists
+        ? current.filter((id) => id !== tabId)
+        : [...current, tabId];
+      return {
+        ...prev,
+        [moduloId]: next,
+      };
+    });
+  };
+
+  const setAllTabsForModulo = (moduloId: string, selectAll: boolean) => {
+    const defs = SUBMODULE_TABS[moduloId] || [];
+    setTabPermisos((prev) => ({
+      ...prev,
+      [moduloId]: selectAll ? defs.map((t) => t.id) : [],
+    }));
   };
 
   // Asignar masivamente a todos los módulos
   const setAllPermisos = (nivel: NivelPermiso) => {
     const next: Record<string, NivelPermiso> = {};
+    const nextTabs: Record<string, string[]> = {};
     for (const m of MODULES_LIST) {
       next[m.id] = nivel;
+      if (SUBMODULE_TABS[m.id]) {
+        nextTabs[m.id] = SUBMODULE_TABS[m.id].map((t) => t.id);
+      }
     }
     setPermisos(next);
+    setTabPermisos(nextTabs);
   };
 
   // Guardar perfil
@@ -252,13 +310,24 @@ export function PerfilesView({
 
     const esEdicion = Boolean(editandoPerfil);
 
+    const mergedPermisos: Record<string, string> = {};
+    for (const m of MODULES_LIST) {
+      const nivel = permisos[m.id] || "SIN_ACCESO";
+      mergedPermisos[m.id] = nivel;
+      if (SUBMODULE_TABS[m.id] && nivel !== "SIN_ACCESO") {
+        const allowed =
+          tabPermisos[m.id] ?? SUBMODULE_TABS[m.id].map((t) => t.id);
+        mergedPermisos[getModuleTabKey(m.id)] = allowed.join(",");
+      }
+    }
+
     startTransition(async () => {
       try {
         const saved = await savePerfilAction({
           id: editandoPerfil?.id,
           nombre_perfil: nombreLimpio,
           descripcion: descripcion.trim() || null,
-          permisos,
+          permisos: mergedPermisos,
         });
 
         setPerfiles((prev) => {
@@ -468,6 +537,22 @@ export function PerfilesView({
                       <div className="flex flex-wrap gap-1.5 max-w-xl">
                         {modulosConPermiso.map(({ modulo, nivel }) => {
                           const esGestion = nivel === "GESTION";
+                          const tabsDef = SUBMODULE_TABS[modulo.id];
+                          const allowedTabs = tabsDef
+                            ? parseAllowedTabsFromPermisos(
+                                p.permisos as Record<string, unknown>,
+                                modulo.id
+                              )
+                            : [];
+                          const hasTabRestriction =
+                            Boolean(tabsDef) &&
+                            allowedTabs.length < (tabsDef?.length || 0);
+                          const tabLabels = hasTabRestriction
+                            ? tabsDef!
+                                .filter((t) => allowedTabs.includes(t.id))
+                                .map((t) => t.label)
+                                .join(", ")
+                            : "";
                           return (
                             <span
                               key={modulo.id}
@@ -477,7 +562,11 @@ export function PerfilesView({
                                   ? "border-emerald-200 bg-emerald-50 text-emerald-800"
                                   : "border-amber-200 bg-amber-50 text-amber-800"
                               )}
-                              title={`${modulo.nombre}: ${esGestion ? "Gestión Total" : "Solo Lectura"}`}
+                              title={`${modulo.nombre}: ${esGestion ? "Gestión Total" : "Solo Lectura"}${
+                                hasTabRestriction
+                                  ? ` · Pestañas (${allowedTabs.length}/${tabsDef!.length}): ${tabLabels || "Ninguna"}`
+                                  : ""
+                              }`}
                             >
                               <span
                                 className={cn(
@@ -485,7 +574,11 @@ export function PerfilesView({
                                   esGestion ? "bg-emerald-500" : "bg-amber-500"
                                 )}
                               />
-                              {modulo.nombre} ({esGestion ? "Gestión" : "Lectura"})
+                              {modulo.nombre} ({esGestion ? "Gestión" : "Lectura"}
+                              {hasTabRestriction
+                                ? ` · ${allowedTabs.length}/${tabsDef!.length} tabs`
+                                : ""}
+                              )
                             </span>
                           );
                         })}
@@ -673,11 +766,16 @@ export function PerfilesView({
                       <div className="space-y-2">
                         {grupo.items.map((m) => {
                           const actual = permisos[m.id] || "SIN_ACCESO";
+                          const tabsDef = SUBMODULE_TABS[m.id];
+                          const selectedTabs = tabsDef
+                            ? tabPermisos[m.id] ?? tabsDef.map((t) => t.id)
+                            : [];
                           return (
                             <div
                               key={m.id}
-                              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 hover:bg-slate-50 transition-colors"
+                              className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 hover:bg-slate-50 transition-colors space-y-2.5"
                             >
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-2 flex-wrap">
                                   <span className="font-bold text-xs text-slate-900">
@@ -754,6 +852,59 @@ export function PerfilesView({
                                   Sin Acceso
                                 </button>
                               </div>
+                              </div>
+
+                              {/* Control Granular de Pestañas Internas */}
+                              {tabsDef && actual !== "SIN_ACCESO" && (
+                                <div className="border-t border-slate-200/80 pt-2.5 pl-1">
+                                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                                    <span className="text-[11px] font-bold text-slate-600">
+                                      Pestañas internas visibles ({selectedTabs.length}/{tabsDef.length}):
+                                    </span>
+                                    <div className="flex items-center gap-2 text-[10px]">
+                                      <button
+                                        type="button"
+                                        onClick={() => setAllTabsForModulo(m.id, true)}
+                                        className="font-semibold text-emerald-700 hover:underline"
+                                      >
+                                        Todas
+                                      </button>
+                                      <span className="text-slate-300">|</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => setAllTabsForModulo(m.id, false)}
+                                        className="font-semibold text-slate-500 hover:underline"
+                                      >
+                                        Ninguna
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {tabsDef.map((tab) => {
+                                      const checked = selectedTabs.includes(tab.id);
+                                      return (
+                                        <label
+                                          key={tab.id}
+                                          className={cn(
+                                            "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-all select-none",
+                                            checked
+                                              ? "border-emerald-300 bg-emerald-50 text-emerald-800 shadow-2xs"
+                                              : "border-slate-200 bg-white text-slate-500 hover:bg-slate-100"
+                                          )}
+                                        >
+                                          <input
+                                            type="checkbox"
+                                            checked={checked}
+                                            onChange={() => toggleTabPermiso(m.id, tab.id)}
+                                            className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                                          />
+                                          {tab.label}
+                                        </label>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           );
                         })}

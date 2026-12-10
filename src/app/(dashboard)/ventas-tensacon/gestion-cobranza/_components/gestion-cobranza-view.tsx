@@ -75,7 +75,15 @@ interface GestionCobranzaViewProps {
     perfil?: string;
   };
   canManage?: boolean;
+  allowedTabs?: string[];
 }
+
+const COBRANZA_TAB_PERM_MAP: Record<TabCobranza, string> = {
+  CARTERA: "pendientes",
+  COBRANZAS: "historial",
+  SEMANAL: "semana",
+  POR_CLIENTE: "cobranza_cliente",
+};
 
 export function GestionCobranzaView({
   initialData,
@@ -83,6 +91,7 @@ export function GestionCobranzaView({
   currentUserName = "Usuario Sistema",
   currentUser,
   canManage = false,
+  allowedTabs,
 }: GestionCobranzaViewProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -160,7 +169,26 @@ export function GestionCobranzaView({
     };
   }, [initialData.facturas.length, initialData.resumenSemanas.length, queryClient]);
   const data = cachedData ?? localData;
-  const [activeTab, setActiveTab] = useState<TabCobranza>("CARTERA");
+
+  const isTabVisible = (tabId: TabCobranza) =>
+    !allowedTabs || allowedTabs.includes(COBRANZA_TAB_PERM_MAP[tabId]);
+
+  const initialVisibleTab: TabCobranza =
+    (["CARTERA", "COBRANZAS", "SEMANAL", "POR_CLIENTE"] as TabCobranza[]).find(
+      (t) => isTabVisible(t)
+    ) || "CARTERA";
+
+  const [activeTab, setActiveTab] = useState<TabCobranza>(initialVisibleTab);
+
+  useEffect(() => {
+    if (!allowedTabs) return;
+    const firstAllowed = (
+      ["CARTERA", "COBRANZAS", "SEMANAL", "POR_CLIENTE"] as TabCobranza[]
+    ).find((t) => allowedTabs.includes(COBRANZA_TAB_PERM_MAP[t]));
+    if (firstAllowed && !allowedTabs.includes(COBRANZA_TAB_PERM_MAP[activeTab])) {
+      setActiveTab(firstAllowed);
+    }
+  }, [allowedTabs, activeTab]);
   const [isPending, startTransition] = useTransition();
 
   // Search & Filter state
@@ -439,37 +467,51 @@ export function GestionCobranzaView({
       </div>
 
       {/* 3. Navigation Tabs */}
-      <SegmentedTabs
-        ariaLabel="Vistas de gestión de cobranza"
-        activeTab={activeTab}
-        onChange={setActiveTab}
-        tabs={[
+      {(() => {
+        const allTabs = [
           {
-            id: "CARTERA",
+            id: "CARTERA" as TabCobranza,
             label: "Facturas Pendientes / Cartera",
             icon: Receipt,
             count: data.cantidadTotal,
           },
           {
-            id: "COBRANZAS",
+            id: "COBRANZAS" as TabCobranza,
             label: "Cobranzas / Historial",
             icon: PhoneCall,
             count: `${data.cantidadConGestion} / ${data.cantidadTotal}`,
           },
           {
-            id: "SEMANAL",
+            id: "SEMANAL" as TabCobranza,
             label: "Gestión por Semana",
             icon: CalendarDays,
             count: `${data.resumenSemanas.length} Semanas`,
           },
           {
-            id: "POR_CLIENTE",
+            id: "POR_CLIENTE" as TabCobranza,
             label: "Cobranza por Cliente",
             icon: Building2,
             count: `${countCarteraCritica} Críticas`,
           },
-        ]}
-      />
+        ].filter((t) => !allowedTabs || allowedTabs.includes(COBRANZA_TAB_PERM_MAP[t.id]));
+
+        if (allTabs.length === 0) {
+          return (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-center text-xs font-medium text-amber-800">
+              No tiene pestañas habilitadas en este submódulo según su perfil de acceso.
+            </div>
+          );
+        }
+
+        return (
+          <SegmentedTabs
+            ariaLabel="Vistas de gestión de cobranza"
+            activeTab={activeTab}
+            onChange={setActiveTab}
+            tabs={allTabs}
+          />
+        );
+      })()}
 
       {/* 4. Filters Bar (Visible for Tab 1 & Tab 2) */}
       {activeTab !== "SEMANAL" && activeTab !== "POR_CLIENTE" && (

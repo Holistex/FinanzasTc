@@ -54,7 +54,13 @@ interface JuiciosModuleViewProps {
   onUpsertAudienciaAction?: (data: any) => Promise<{ success: boolean; data?: LitigioAudienciaJuicio; error?: string }>;
   onDeleteAudienciaAction?: (audienciaId: string, juicioId?: string) => Promise<{ success: boolean; error?: string }>;
   canManage?: boolean;
+  allowedTabs?: string[];
 }
+
+const JUICIOS_TAB_PERM_MAP: Record<JuiciosTab, string> = {
+  PENDIENTES: "pendientes",
+  FINALIZADOS: "finalizados",
+};
 
 export function JuiciosModuleView({
   initialItems,
@@ -64,6 +70,7 @@ export function JuiciosModuleView({
   onUpsertAudienciaAction,
   onDeleteAudienciaAction = deleteAudienciaJuicioAction,
   canManage = true,
+  allowedTabs,
 }: JuiciosModuleViewProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -116,7 +123,21 @@ export function JuiciosModuleView({
   );
 
   // Tabs: "PENDIENTES" (En tramitación) vs "FINALIZADOS" (Concluido / Pagado)
-  const [activeTab, setActiveTab] = useState<JuiciosTab>("PENDIENTES");
+  const initialJuiciosTab: JuiciosTab =
+    (["PENDIENTES", "FINALIZADOS"] as JuiciosTab[]).find(
+      (t) => !allowedTabs || allowedTabs.includes(JUICIOS_TAB_PERM_MAP[t])
+    ) || "PENDIENTES";
+  const [activeTab, setActiveTab] = useState<JuiciosTab>(initialJuiciosTab);
+
+  useEffect(() => {
+    if (!allowedTabs) return;
+    const firstAllowed = (["PENDIENTES", "FINALIZADOS"] as JuiciosTab[]).find(
+      (t) => allowedTabs.includes(JUICIOS_TAB_PERM_MAP[t])
+    );
+    if (firstAllowed && !allowedTabs.includes(JUICIOS_TAB_PERM_MAP[activeTab])) {
+      setActiveTab(firstAllowed);
+    }
+  }, [allowedTabs, activeTab]);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState("");
@@ -695,53 +716,75 @@ export function JuiciosModuleView({
       </div>
 
       {/* 3. Pestañas de Estado con Línea Inferior de Acento Naranja */}
-      <div className="flex items-center gap-2 border-b border-slate-200">
-        <button
-          onClick={() => setActiveTab("PENDIENTES")}
-          className={cn(
-            "flex items-center gap-2.5 py-3 px-4 text-xs font-bold border-b-2 transition-all cursor-pointer",
-            activeTab === "PENDIENTES"
-              ? "border-[#E05A10] text-[#E05A10] bg-orange-50/30"
-              : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
-          )}
-        >
-          <Clock className="h-4 w-4" />
-          <span>En Tramitación / Pendientes</span>
-          <span
-            className={cn(
-              "px-2 py-0.5 rounded-full text-[11px] font-mono font-bold",
-              activeTab === "PENDIENTES"
-                ? "bg-[#E05A10] text-white"
-                : "bg-slate-100 text-slate-600"
-            )}
-          >
-            {pendientesCount}
-          </span>
-        </button>
+      {(() => {
+        const showPendientes =
+          !allowedTabs || allowedTabs.includes(JUICIOS_TAB_PERM_MAP.PENDIENTES);
+        const showFinalizados =
+          !allowedTabs ||
+          allowedTabs.includes(JUICIOS_TAB_PERM_MAP.FINALIZADOS);
 
-        <button
-          onClick={() => setActiveTab("FINALIZADOS")}
-          className={cn(
-            "flex items-center gap-2.5 py-3 px-4 text-xs font-bold border-b-2 transition-all cursor-pointer",
-            activeTab === "FINALIZADOS"
-              ? "border-emerald-600 text-emerald-700 bg-emerald-50/30"
-              : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
-          )}
-        >
-          <CheckCircle2 className="h-4 w-4" />
-          <span>Finalizados / Concluidos / Pagados</span>
-          <span
-            className={cn(
-              "px-2 py-0.5 rounded-full text-[11px] font-mono font-bold",
-              activeTab === "FINALIZADOS"
-                ? "bg-emerald-600 text-white"
-                : "bg-slate-100 text-slate-600"
+        if (!showPendientes && !showFinalizados) {
+          return (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-center text-xs font-medium text-amber-800">
+              No tiene pestañas habilitadas en este submódulo según su perfil de acceso.
+            </div>
+          );
+        }
+
+        return (
+          <div className="flex items-center gap-2 border-b border-slate-200">
+            {showPendientes && (
+              <button
+                onClick={() => setActiveTab("PENDIENTES")}
+                className={cn(
+                  "flex items-center gap-2.5 py-3 px-4 text-xs font-bold border-b-2 transition-all cursor-pointer",
+                  activeTab === "PENDIENTES"
+                    ? "border-[#E05A10] text-[#E05A10] bg-orange-50/30"
+                    : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
+                )}
+              >
+                <Clock className="h-4 w-4" />
+                <span>En Tramitación / Pendientes</span>
+                <span
+                  className={cn(
+                    "px-2 py-0.5 rounded-full text-[11px] font-mono font-bold",
+                    activeTab === "PENDIENTES"
+                      ? "bg-[#E05A10] text-white"
+                      : "bg-slate-100 text-slate-600"
+                  )}
+                >
+                  {pendientesCount}
+                </span>
+              </button>
             )}
-          >
-            {finalizadosCount}
-          </span>
-        </button>
-      </div>
+
+            {showFinalizados && (
+              <button
+                onClick={() => setActiveTab("FINALIZADOS")}
+                className={cn(
+                  "flex items-center gap-2.5 py-3 px-4 text-xs font-bold border-b-2 transition-all cursor-pointer",
+                  activeTab === "FINALIZADOS"
+                    ? "border-emerald-600 text-emerald-700 bg-emerald-50/30"
+                    : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
+                )}
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                <span>Finalizados / Concluidos / Pagados</span>
+                <span
+                  className={cn(
+                    "px-2 py-0.5 rounded-full text-[11px] font-mono font-bold",
+                    activeTab === "FINALIZADOS"
+                      ? "bg-emerald-600 text-white"
+                      : "bg-slate-100 text-slate-600"
+                  )}
+                >
+                  {finalizadosCount}
+                </span>
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
       {/* 4. Barra de Filtros y Búsqueda en Fondo Blanco */}
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3">

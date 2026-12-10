@@ -504,10 +504,10 @@ export const LEGACY_MODULE_FALLBACKS: Record<string, string[]> = {
  * Cualquier clave faltante toma por defecto "SIN_ACCESO" (respetando alias legados si existen).
  */
 export function buildNormalizedPermisosMatrix(
-  rawPermisos?: Record<string, string | undefined | null> | null
-): Record<string, NivelPermiso> {
+  rawPermisos?: Record<string, unknown> | null
+): Record<string, string> {
   const source = rawPermisos || {};
-  const result: Record<string, NivelPermiso> = {};
+  const result: Record<string, string> = {};
 
   for (const mod of MODULOS_SISTEMA_FINANZAS) {
     let rawVal = source[mod.id];
@@ -520,7 +520,21 @@ export function buildNormalizedPermisosMatrix(
         }
       }
     }
-    result[mod.id] = normalizarNivelPermiso(rawVal);
+    result[mod.id] = normalizarNivelPermiso(
+      typeof rawVal === "string" ? rawVal : undefined
+    );
+
+    const tabKey = `${mod.id}_tabs`;
+    const rawTabs = source[tabKey];
+    if (Array.isArray(rawTabs)) {
+      result[tabKey] = rawTabs.map((t) => String(t).trim()).filter(Boolean).join(",");
+    } else if (typeof rawTabs === "string") {
+      result[tabKey] = rawTabs
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .join(",");
+    }
   }
 
   return result;
@@ -588,7 +602,7 @@ export interface PerfilUsuario {
   id: string;
   nombre_perfil: string;
   descripcion?: string | null;
-  permisos: Record<string, ModalidadPermiso>;
+  permisos: Record<string, string>;
   created_at: string;
   updated_at?: string;
 }
