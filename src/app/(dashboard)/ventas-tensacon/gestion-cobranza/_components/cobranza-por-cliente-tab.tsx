@@ -316,22 +316,6 @@ export function CobranzaPorClienteTab({
 
   return (
     <div className="space-y-4 animate-in fade-in duration-200">
-      {esPerfilComercial && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-2.5 text-xs text-emerald-900 shadow-xs">
-          <div className="flex items-center gap-2 font-medium">
-            <UserCheck className="h-4 w-4 text-emerald-600 shrink-0" />
-            <span>
-              <strong>Cartera Comercial Asignada:</strong>{" "}
-              {currentUser?.nombre || currentUser?.usuario || "Comercial"} ·{" "}
-              <strong>ONs a cargo:</strong>{" "}
-              <span className="font-mono font-bold text-emerald-800">
-                {misCodigosOn.join(", ") || "Ninguna"}
-              </span>
-            </span>
-          </div>
-        </div>
-      )}
-
       {/* 1. Tarjetas de Resumen KPI Cartera Crítica */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {/* KPI 1: Facturas Críticas */}
@@ -569,18 +553,25 @@ export function CobranzaPorClienteTab({
           <table className="min-w-[850px] lg:min-w-full text-left text-xs border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
-                <th className="py-2.5 px-3">Folio / DTE</th>
+                <th className="py-2.5 px-2.5">Folio / DTE</th>
                 {selectedClienteRut === "TODOS" && (
-                  <th className="py-2.5 px-3">Cliente / Razón Social</th>
+                  <th className="py-2.5 px-2.5">Cliente / Razón Social</th>
                 )}
-                <th className="py-2.5 px-3 text-center">ON</th>
-                <th className="py-2.5 px-3 text-center">PDF</th>
-                <th className="py-2.5 px-3">Emisión / Vencimiento</th>
-                <th className="py-2.5 px-3 text-center">Días Restantes / Mora</th>
-                <th className="py-2.5 px-3 text-center">Estado de Vencimiento</th>
-                <th className="py-2.5 px-3 text-right">Monto Total</th>
-                <th className="py-2.5 px-3 text-right">Saldo Pendiente</th>
-                <th className="py-2.5 px-3 text-center">Acción</th>
+                <th className="py-2.5 px-2.5 text-center">ON</th>
+                <th className="py-2.5 px-2.5 text-center">PDF</th>
+                <th className="py-2.5 px-2.5">Emisión / Vencimiento</th>
+                <th className="py-2.5 px-2 text-center leading-tight">
+                  DÍAS RESTANTES
+                  <br />/ MORA
+                </th>
+                <th className="py-2.5 px-2 text-center leading-tight">
+                  ESTADO DE
+                  <br />
+                  VENCIMIENTO
+                </th>
+                <th className="py-2.5 px-2.5 text-right">Monto Total</th>
+                <th className="py-2.5 px-2.5 text-right">Saldo Pendiente</th>
+                <th className="py-2.5 px-2.5 text-center">Acción</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -612,7 +603,7 @@ export function CobranzaPorClienteTab({
                       )}
                     >
                       {/* 1. FOLIO / DTE */}
-                      <td className="py-2.5 px-3 whitespace-nowrap">
+                      <td className="py-3 px-2.5 whitespace-nowrap">
                         <div className="font-mono font-bold text-slate-800">
                           #{f.folio}
                         </div>
@@ -623,18 +614,18 @@ export function CobranzaPorClienteTab({
 
                       {/* CLIENTE (Visible solo si está en vista consolidada de todos) */}
                       {selectedClienteRut === "TODOS" && (
-                        <td className="py-2.5 px-3">
-                          <p className="font-semibold text-slate-900 truncate max-w-[200px]" title={f.razon_social}>
+                        <td className="py-3 px-2.5 min-w-[230px] max-w-[300px] whitespace-normal leading-snug">
+                          <p className="font-semibold text-slate-900 break-words">
                             {f.razon_social}
                           </p>
-                          <span className="font-mono text-[10px] text-slate-500">
+                          <span className="text-xs font-mono text-slate-500">
                             {formatRutDisplay(f.rut_cliente)}
                           </span>
                         </td>
                       )}
 
                       {/* ON */}
-                      <td className="py-2.5 px-3 whitespace-nowrap text-center">
+                      <td className="py-3 px-2.5 whitespace-nowrap text-center">
                         {(() => {
                           const onCode = normalizeOnCode(f.rawFactura.on_proyecto);
                           const onMeta = onCode ? onInfoMap.get(onCode) : undefined;
@@ -665,7 +656,7 @@ export function CobranzaPorClienteTab({
                       </td>
 
                       {/* PDF */}
-                      <td className="py-2.5 px-3 whitespace-nowrap text-center">
+                      <td className="py-3 px-2.5 whitespace-nowrap text-center">
                         {(() => {
                           const rawAny = f.rawFactura as unknown as Record<
                             string,
@@ -701,7 +692,7 @@ export function CobranzaPorClienteTab({
                       </td>
 
                       {/* 2. EMISIÓN / VENCIMIENTO */}
-                      <td className="py-2.5 px-3 whitespace-nowrap text-[11px]">
+                      <td className="py-3 px-2.5 whitespace-nowrap text-[11px]">
                         <div className="text-slate-500">
                           Emisión:{" "}
                           <span className="font-medium text-slate-700">
@@ -717,44 +708,50 @@ export function CobranzaPorClienteTab({
                       </td>
 
                       {/* 3. DÍAS RESTANTES / MORA */}
-                      <td className="py-2.5 px-3 whitespace-nowrap text-center">
+                      <td className="py-3 px-2 whitespace-nowrap text-center">
                         {isVencida ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 text-rose-800 px-2 py-0.5 text-[10px] font-mono font-bold border border-rose-200">
+                          <span className="inline-flex items-center rounded-full bg-rose-100 text-rose-800 px-2 py-0.5 text-[11px] leading-tight whitespace-nowrap font-mono font-bold border border-rose-200">
                             -{Math.abs(f.diasRestantes)}d (Mora)
                           </span>
                         ) : f.diasRestantes === 0 ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[10px] font-mono font-bold border border-amber-200">
+                          <span className="inline-flex items-center rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[11px] leading-tight whitespace-nowrap font-mono font-bold border border-amber-200">
                             Vence Hoy
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[10px] font-mono font-bold border border-amber-200">
-                            +{f.diasRestantes}d restantes
+                          <span className="inline-flex items-center rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[11px] leading-tight whitespace-nowrap font-mono font-bold border border-amber-200">
+                            +{f.diasRestantes}d rest.
                           </span>
                         )}
                       </td>
 
                       {/* 4. ESTADO DE VENCIMIENTO */}
-                      <td className="py-2.5 px-3 whitespace-nowrap text-center">
+                      <td className="py-3 px-2 whitespace-nowrap text-center">
                         {isVencida ? (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-rose-600 text-white px-2 py-0.5 text-[10px] font-bold shadow-xs">
-                            <AlertCircle className="h-3 w-3" />
-                            Factura Vencida
+                          <span className="inline-flex flex-col items-center justify-center text-center leading-tight px-2.5 py-1 text-[11px] font-bold rounded-lg bg-rose-600 text-white shadow-xs">
+                            <span className="inline-flex items-center gap-1">
+                              <AlertCircle className="h-3 w-3 shrink-0" />
+                              Factura
+                            </span>
+                            <span>Vencida</span>
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-amber-500 text-white px-2 py-0.5 text-[10px] font-bold shadow-xs">
-                            <Clock className="h-3 w-3" />
-                            Próxima a vencer
+                          <span className="inline-flex flex-col items-center justify-center text-center leading-tight px-2.5 py-1 text-[11px] font-bold rounded-lg bg-amber-500 text-white shadow-xs">
+                            <span className="inline-flex items-center gap-1">
+                              <Clock className="h-3 w-3 shrink-0" />
+                              Próxima
+                            </span>
+                            <span>a vencer</span>
                           </span>
                         )}
                       </td>
 
                       {/* 5. MONTO TOTAL */}
-                      <td className="py-2.5 px-3 whitespace-nowrap text-right font-mono text-slate-500 text-xs">
+                      <td className="py-3 px-2.5 whitespace-nowrap text-right font-mono text-slate-500 text-xs">
                         {formatCLP(f.monto_total)}
                       </td>
 
                       {/* 6. SALDO PENDIENTE */}
-                      <td className="py-2.5 px-3 whitespace-nowrap text-right font-mono font-bold text-xs">
+                      <td className="py-3 px-2.5 whitespace-nowrap text-right font-mono font-bold text-xs">
                         <span
                           className={
                             isVencida ? "text-rose-700" : "text-amber-800"
@@ -765,7 +762,7 @@ export function CobranzaPorClienteTab({
                       </td>
 
                       {/* 7. ACCIÓN */}
-                      <td className="py-2.5 px-3 whitespace-nowrap text-center">
+                      <td className="py-3 px-2.5 whitespace-nowrap text-center">
                         <button
                           type="button"
                           onClick={() => onRegistrarGestion(f.rawFactura)}
