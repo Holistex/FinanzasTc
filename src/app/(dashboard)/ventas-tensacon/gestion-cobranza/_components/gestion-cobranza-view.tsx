@@ -366,6 +366,14 @@ export function GestionCobranzaView({
     );
   };
 
+  const perfilNombre = String(currentUser?.perfil || "").trim().toUpperCase();
+  const esPerfilComercial = perfilNombre.includes("COMERCIAL");
+  const soloVistaCliente =
+    esPerfilComercial ||
+    (Array.isArray(allowedTabs) &&
+      allowedTabs.length === 1 &&
+      allowedTabs[0] === "cobranza_cliente");
+
   return (
     <div className="w-full space-y-4">
       {/* 1. Header & Quick Controls */}
@@ -401,6 +409,7 @@ export function GestionCobranzaView({
       </div>
 
       {/* 2. Top 3 KPI Cards */}
+      {!soloVistaCliente && (
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         {/* KPI 1: TOTAL CARTERA */}
         <div className="rounded-lg border border-slate-200 bg-white p-3.5 shadow-sm border-l-4 border-l-slate-800 flex items-center justify-between">
@@ -465,6 +474,7 @@ export function GestionCobranzaView({
           </div>
         </div>
       </div>
+      )}
 
       {/* 3. Navigation Tabs */}
       {(() => {
