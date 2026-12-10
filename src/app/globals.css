@@ -76,6 +76,52 @@
   animation: spin-pulse 10s ease-in-out infinite;
 }
 
+@keyframes orbit-cw {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes orbit-ccw {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes pulse-glow {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.04);
+  }
+}
+
+.animate-orbit-1 {
+  animation: orbit-cw 11s linear infinite;
+}
+
+.animate-orbit-2 {
+  animation: orbit-ccw 15s linear infinite;
+}
+
+.animate-orbit-3 {
+  animation: orbit-cw 19s linear infinite;
+}
+
+.animate-holistex-glow {
+  animation: pulse-glow 4s ease-in-out infinite;
+}
+
 /* Scrollbar ultrafino y oscuro integrado con #0B1528 para el Sidebar */
 .sidebar-scroll::-webkit-scrollbar {
   width: 4px;

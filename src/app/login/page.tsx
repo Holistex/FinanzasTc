@@ -140,38 +140,47 @@ export default function LoginPage() {
       <div className="pointer-events-none absolute -bottom-40 left-1/2 h-[420px] w-[420px] -translate-x-1/2 rounded-full bg-[#E05A10]/10 blur-[120px]" />
 
       <div className="relative z-10 w-full max-w-md">
-        {/* Header del Login: Sistema Orbital + Logo Empresa X + Identidad Corporativa */}
+        {/* Header del Login: Sistema Orbital + Logo holisteX + Identidad Corporativa */}
         <div className="mb-7 flex flex-col items-center text-center">
-          <div className="flex flex-col items-center justify-center mb-6">
+          <div className="relative flex flex-col items-center justify-center mb-6">
+            {/* Aura ambiental de fondo detrás del átomo */}
+            <div className="absolute w-40 h-40 rounded-full bg-gradient-to-tr from-cyan-500/15 via-emerald-500/15 to-violet-500/15 blur-2xl animate-holistex-glow pointer-events-none" />
+
             {/* Contenedor del Átomo / Órbitas */}
             <div className="relative w-36 h-36 flex items-center justify-center">
-              {/* Órbita 1 (Cian) */}
-              <div className="absolute inset-0 rounded-full border border-cyan-400/30 animate-spin-slow transform rotate-12">
-                <div className="w-3.5 h-3.5 bg-cyan-400 rounded-full shadow-[0_0_12px_#22d3ee] absolute -top-1.5 left-1/2 -translate-x-1/2" />
+              {/* Órbita 1 (Inclinación 18deg, Cian #22d3ee) */}
+              <div className="absolute inset-0 rotate-[18deg]">
+                <div className="w-full h-full rounded-full border border-cyan-400/35 animate-orbit-1 relative">
+                  <div className="w-3.5 h-3.5 rounded-full bg-cyan-400 shadow-[0_0_14px_3px_rgba(34,211,238,0.85)] absolute -top-1.5 left-1/2 -translate-x-1/2" />
+                </div>
               </div>
 
-              {/* Órbita 2 (Esmeralda) */}
-              <div className="absolute inset-0 rounded-full border border-emerald-400/30 animate-spin-reverse transform -rotate-45">
-                <div className="w-3.5 h-3.5 bg-emerald-400 rounded-full shadow-[0_0_12px_#34d399] absolute -bottom-1.5 left-1/2 -translate-x-1/2" />
+              {/* Órbita 2 (Inclinación -42deg, Verde Esmeralda #34d399) */}
+              <div className="absolute inset-1 -rotate-[42deg]">
+                <div className="w-full h-full rounded-full border border-emerald-400/35 animate-orbit-2 relative">
+                  <div className="w-3.5 h-3.5 rounded-full bg-emerald-400 shadow-[0_0_14px_3px_rgba(52,211,153,0.85)] absolute -bottom-1.5 left-1/2 -translate-x-1/2" />
+                </div>
               </div>
 
-              {/* Órbita 3 (Azul) */}
-              <div className="absolute inset-0 rounded-full border border-blue-500/30 animate-spin-pulse transform rotate-75">
-                <div className="w-3.5 h-3.5 bg-blue-500 rounded-full shadow-[0_0_12px_#3b82f6] absolute top-1/2 -right-1.5 -translate-y-1/2" />
+              {/* Órbita 3 (Inclinación 72deg, Azul/Violeta #3b82f6) */}
+              <div className="absolute inset-2 rotate-[72deg]">
+                <div className="w-full h-full rounded-full border border-blue-500/35 animate-orbit-3 relative">
+                  <div className="w-3.5 h-3.5 rounded-full bg-gradient-to-r from-blue-500 to-violet-500 shadow-[0_0_14px_3px_rgba(99,102,241,0.85)] absolute top-1/2 -right-1.5 -translate-y-1/2" />
+                </div>
               </div>
 
-              {/* Isotipo Central: Logo Empresa X */}
-              <div className="relative z-10 w-20 h-20 rounded-2xl bg-slate-900/80 backdrop-blur-md p-2 flex items-center justify-center border border-white/10 shadow-[0_0_25px_rgba(34,211,238,0.25)]">
+              {/* Núcleo Central con Isotipo holisteX */}
+              <div className="relative z-10 w-20 h-20 rounded-2xl bg-[#0B1221]/90 backdrop-blur-md p-2.5 flex items-center justify-center border border-white/15 shadow-[0_0_28px_rgba(34,211,238,0.28)]">
                 <img
-                  src="/logo_empresa_x.png"
-                  alt="Logo Empresa"
+                  src="/logo-holistex.png"
+                  alt="holisteX"
                   className="w-full h-full object-contain"
                 />
               </div>
             </div>
 
             {/* Subtítulo de Marca */}
-            <span className="text-[11px] font-bold tracking-[0.2em] text-cyan-400 uppercase mt-3">
+            <span className="text-[11px] font-bold tracking-[0.25em] text-cyan-400 uppercase mt-3">
               POWERED BY HOLISTEX
             </span>
           </div>
@@ -290,7 +299,7 @@ export default function LoginPage() {
         {/* Footer */}
         <p className="mt-7 flex items-center justify-center gap-1.5 text-center text-xs text-slate-500">
           <ShieldCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-          <span>© 2026 Finanzas Tensacon. Todos los derechos reservados.</span>
+          <span>by holisteX · Ecosistema Operativo Integral</span>
         </p>
       </div>
     </div>
