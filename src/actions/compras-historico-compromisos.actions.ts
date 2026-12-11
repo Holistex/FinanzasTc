@@ -1067,27 +1067,34 @@ export async function getCompromisosComprasAction(params?: {
           .eq("estado_cuota", "PENDIENTE"),
         supabase
           .from("litigios_comparendos")
-          .select("id, nombre_trabajador, rut_trabajador"),
+          .select("id, nombre_trabajador, rut_trabajador, estado"),
       ]);
 
       const compMap = new Map<
         string,
-        { nombre_trabajador: string; rut_trabajador?: string | null }
+        { nombre_trabajador: string; rut_trabajador?: string | null; estado?: string | null }
       >();
       for (const comp of (supaComps || []) as Array<Record<string, unknown>>) {
         compMap.set(String(comp.id), {
           nombre_trabajador: String(comp.nombre_trabajador || "Trabajador"),
           rut_trabajador: comp.rut_trabajador ? String(comp.rut_trabajador) : null,
+          estado: comp.estado ? String(comp.estado).toUpperCase() : null,
         });
       }
 
       for (const q of (supaCuotas || []) as Array<Record<string, unknown>>) {
         const montoCuota = Number(q.monto_cuota || 0);
         if (montoCuota <= 0) continue;
+        const compInfo = compMap.get(String(q.comparendo_id));
+        if (
+          compInfo?.estado === "DESISTIDO" ||
+          compInfo?.estado === "CERRADO" ||
+          compInfo?.estado === "PAGADO"
+        ) {
+          continue;
+        }
         const qId = `comp-cuota-${q.id}`;
         cuotasExistentesIds.add(qId);
-
-        const compInfo = compMap.get(String(q.comparendo_id));
         const metodo = String(q.metodo_pago || "TRANSFERENCIA").toUpperCase();
         const isCheque = metodo === "CHEQUE";
         const nroCheque = q.numero_cheque ? String(q.numero_cheque) : "";
@@ -1119,6 +1126,13 @@ export async function getCompromisosComprasAction(params?: {
       const qId = `comp-cuota-${q.id}`;
       if (cuotasExistentesIds.has(qId)) continue;
       const comp = compLocalMap.get(q.comparendo_id);
+      if (
+        comp?.estado === "DESISTIDO" ||
+        comp?.estado === "CERRADO" ||
+        comp?.estado === "PAGADO"
+      ) {
+        continue;
+      }
       const isCheque = q.metodo_pago === "CHEQUE";
       rawCompromisos.push({
         id: qId,

@@ -911,8 +911,13 @@ export interface CalendarioLitigiosKpis {
 // 4. SUBMÓDULO: COMPARENDOS & CUOTAS DE ACUERDO
 // ============================================================================
 
-export type EstadoComparendo = "PENDIENTE" | "ACUERDO_EN_PAGO" | "PAGADO";
-export type EstadoCuotaComparendo = "PENDIENTE" | "PAGADA";
+export type EstadoComparendo =
+  | "PENDIENTE"
+  | "ACUERDO_EN_PAGO"
+  | "PAGADO"
+  | "DESISTIDO"
+  | "CERRADO";
+export type EstadoCuotaComparendo = "PENDIENTE" | "PAGADA" | "ANULADA";
 
 export type MetodoPagoCuotaComparendo = "TRANSFERENCIA" | "CHEQUE";
 

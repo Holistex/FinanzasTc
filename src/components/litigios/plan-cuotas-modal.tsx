@@ -12,10 +12,12 @@ import {
   AlertTriangle,
   Info,
   Loader2,
+  Ban,
 } from "lucide-react";
 import {
   LitigioComparendo,
   CuotaComparendo,
+  EstadoComparendo,
   EstadoCuotaComparendo,
   MetodoPagoCuotaComparendo,
 } from "@/types/database.types";
@@ -46,7 +48,8 @@ interface PlanCuotasModalProps {
   onSaveAcuerdo: (
     comparendoId: string,
     montoTotal: number,
-    cuotas: Array<Partial<CuotaComparendo>>
+    cuotas: Array<Partial<CuotaComparendo>>,
+    overrideEstado?: EstadoComparendo
   ) => Promise<void>;
   canManage?: boolean;
 }
@@ -237,7 +240,9 @@ export function PlanCuotasModal({
   }, [montoAcuerdoInput]);
 
   const sumaMontoCuotas = useMemo(() => {
-    return cuotasDraft.reduce((acc, q) => acc + (Number(q.monto_cuota) || 0), 0);
+    return cuotasDraft
+      .filter((q) => q.estado_cuota !== "ANULADA")
+      .reduce((acc, q) => acc + (Number(q.monto_cuota) || 0), 0);
   }, [cuotasDraft]);
 
   const cuotasPagadasCount = useMemo(() => {
@@ -254,18 +259,88 @@ export function PlanCuotasModal({
     return Math.max(0, totalMontoAcuerdoParsed - montoTotalPagado);
   }, [totalMontoAcuerdoParsed, montoTotalPagado]);
 
+  const isAllAnulada = useMemo(() => {
+    return (
+      cuotasDraft.length > 0 &&
+      cuotasDraft.every((q) => q.estado_cuota === "ANULADA")
+    );
+  }, [cuotasDraft]);
+
   const is100PercentPaid = useMemo(() => {
     return (
       cuotasDraft.length > 0 &&
-      cuotasDraft.every((q) => q.estado_cuota === "PAGADA")
+      cuotasDraft.some((q) => q.estado_cuota === "PAGADA") &&
+      cuotasDraft.every((q) => q.estado_cuota !== "PENDIENTE")
     );
   }, [cuotasDraft]);
+
+  const buildCleanedCuotas = (
+    draftList: CuotaDraftItem[]
+  ): Array<Partial<CuotaComparendo>> =>
+    draftList.map((q, idx) => {
+      const metodo = q.metodo_pago === "CHEQUE" ? "CHEQUE" : "TRANSFERENCIA";
+      return {
+        id: q.id,
+        comparendo_id: comparendo.id,
+        numero_cuota: q.numero_cuota || idx + 1,
+        monto_cuota: Number(q.monto_cuota || parseCLPInput(q.monto_raw)),
+        fecha_vencimiento_cuota: q.fecha_vencimiento_cuota,
+        estado_cuota: q.estado_cuota || "PENDIENTE",
+        metodo_pago: metodo,
+        numero_cheque: metodo === "CHEQUE" ? q.numero_cheque?.trim() || null : null,
+        banco_emisor: metodo === "CHEQUE" ? q.banco_emisor?.trim() || null : null,
+        fecha_pago_real:
+          q.estado_cuota === "PAGADA"
+            ? q.fecha_pago_real || new Date().toISOString().slice(0, 10)
+            : null,
+      };
+    });
+
+  // Anular Acuerdo / Desistimiento del trabajador
+  const handleAnularAcuerdo = async () => {
+    setErrorMessage(null);
+    const confirmed = window.confirm(
+      `¿Está seguro de anular el acuerdo con "${comparendo.nombre_trabajador}" por desistimiento?\n\nTodas las cuotas pendientes pasarán a estado ANULADA, el monto del acuerdo se ajustará a ${formatCLP(montoTotalPagado)} y el comparendo pasará a estado DESISTIDO.`
+    );
+    if (!confirmed) return;
+
+    const updatedDraft: CuotaDraftItem[] = cuotasDraft.map((q) =>
+      q.estado_cuota === "PAGADA"
+        ? q
+        : {
+            ...q,
+            estado_cuota: "ANULADA" as EstadoCuotaComparendo,
+            fecha_pago_real: null,
+          }
+    );
+
+    setCuotasDraft(updatedDraft);
+    setMontoAcuerdoInput(montoTotalPagado > 0 ? formatCLPInput(montoTotalPagado) : "");
+
+    setIsSubmitting(true);
+    try {
+      const cleanedCuotas = buildCleanedCuotas(updatedDraft);
+      await onSaveAcuerdo(
+        comparendo.id,
+        montoTotalPagado,
+        cleanedCuotas,
+        "DESISTIDO"
+      );
+      onClose();
+    } catch (err: any) {
+      setErrorMessage(
+        err?.message || "Error al anular el acuerdo de comparendo."
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   // Guardar Plan de Cuotas
   const handleSave = async () => {
     setErrorMessage(null);
 
-    if (totalMontoAcuerdoParsed <= 0) {
+    if (totalMontoAcuerdoParsed <= 0 && !isAllAnulada) {
       setErrorMessage("El monto total del acuerdo debe ser mayor a $ 0.");
       return;
     }
@@ -277,7 +352,7 @@ export function PlanCuotasModal({
 
     for (let i = 0; i < cuotasDraft.length; i++) {
       const q = cuotasDraft[i];
-      if (q.metodo_pago === "CHEQUE") {
+      if (q.estado_cuota === "PENDIENTE" && q.metodo_pago === "CHEQUE") {
         if (!q.numero_cheque?.trim() || !q.banco_emisor?.trim()) {
           setErrorMessage(
             `En la cuota ${q.numero_cuota || i + 1} con Cheque debe ingresar N° de Cheque y Banco Emisor.`
@@ -287,34 +362,24 @@ export function PlanCuotasModal({
       }
     }
 
-    // Validación de cuadratura
-    if (Math.abs(sumaMontoCuotas - totalMontoAcuerdoParsed) > 10) {
+    // Validación de cuadratura (omitir si todas las cuotas fueron anuladas)
+    if (!isAllAnulada && Math.abs(sumaMontoCuotas - totalMontoAcuerdoParsed) > 10) {
       const confirmDiff = window.confirm(
-        `La suma de las cuotas (${formatCLP(sumaMontoCuotas)}) no coincide exactamente con el monto total del acuerdo (${formatCLP(totalMontoAcuerdoParsed)}). ¿Desea continuar de todas formas?`
+        `La suma de las cuotas activas (${formatCLP(sumaMontoCuotas)}) no coincide exactamente con el monto total del acuerdo (${formatCLP(totalMontoAcuerdoParsed)}). ¿Desea continuar de todas formas?`
       );
       if (!confirmDiff) return;
     }
 
     setIsSubmitting(true);
     try {
-      // Limpiar campos y enviar montos numéricos limpios a la Server Action
-      const cleanedCuotas: Array<Partial<CuotaComparendo>> = cuotasDraft.map((q, idx) => {
-        const metodo = q.metodo_pago === "CHEQUE" ? "CHEQUE" : "TRANSFERENCIA";
-        return {
-          id: q.id,
-          comparendo_id: comparendo.id,
-          numero_cuota: q.numero_cuota || idx + 1,
-          monto_cuota: Number(q.monto_cuota || parseCLPInput(q.monto_raw)),
-          fecha_vencimiento_cuota: q.fecha_vencimiento_cuota,
-          estado_cuota: q.estado_cuota || "PENDIENTE",
-          metodo_pago: metodo,
-          numero_cheque: metodo === "CHEQUE" ? q.numero_cheque?.trim() || null : null,
-          banco_emisor: metodo === "CHEQUE" ? q.banco_emisor?.trim() || null : null,
-          fecha_pago_real: q.estado_cuota === "PAGADA" ? q.fecha_pago_real : null,
-        };
-      });
-
-      await onSaveAcuerdo(comparendo.id, totalMontoAcuerdoParsed, cleanedCuotas);
+      const cleanedCuotas = buildCleanedCuotas(cuotasDraft);
+      const montoFinal = isAllAnulada ? montoTotalPagado : totalMontoAcuerdoParsed;
+      await onSaveAcuerdo(
+        comparendo.id,
+        montoFinal,
+        cleanedCuotas,
+        isAllAnulada ? "DESISTIDO" : undefined
+      );
       onClose();
     } catch (err: any) {
       setErrorMessage(err.message || "Error al guardar el plan de cuotas.");
@@ -464,6 +529,7 @@ export function PlanCuotasModal({
                 {/* Fila de cada cuota */}
                 {cuotasDraft.map((q, idx) => {
                   const isPagada = q.estado_cuota === "PAGADA";
+                  const isAnulada = q.estado_cuota === "ANULADA";
                   const isCheque = q.metodo_pago === "CHEQUE";
                   const bancosLista =
                     bancos.length > 0 ? bancos.map((b) => b.nombre) : BANCOS_FALLBACK;
@@ -473,7 +539,11 @@ export function PlanCuotasModal({
                       key={idx}
                       className={cn(
                         "px-3 py-2.5 text-xs transition-colors space-y-2",
-                        isPagada ? "bg-emerald-50/20" : "bg-white hover:bg-slate-50/50"
+                        isPagada
+                          ? "bg-emerald-50/20"
+                          : isAnulada
+                          ? "bg-slate-100/70 opacity-75"
+                          : "bg-white hover:bg-slate-50/50"
                       )}
                     >
                       <div className="grid grid-cols-12 gap-2 items-center">
@@ -496,7 +566,10 @@ export function PlanCuotasModal({
                             onChange={(e) => handleUpdateCuotaMonto(idx, e.target.value)}
                             placeholder="$ 800.000"
                             disabled={!canManage}
-                            className="w-full text-right font-mono font-bold px-2 py-1 text-xs rounded border border-slate-300 focus:outline-none focus:ring-1 focus:ring-[#E05A10] bg-white text-slate-900"
+                            className={cn(
+                              "w-full text-right font-mono font-bold px-2 py-1 text-xs rounded border border-slate-300 focus:outline-none focus:ring-1 focus:ring-[#E05A10] bg-white text-slate-900",
+                              isAnulada && "line-through text-slate-400"
+                            )}
                           />
                         </div>
 
@@ -552,11 +625,14 @@ export function PlanCuotasModal({
                               "w-full text-[11px] font-bold px-1.5 py-1 rounded border transition-colors",
                               isPagada
                                 ? "bg-emerald-50 text-emerald-800 border-emerald-300"
+                                : isAnulada
+                                ? "bg-slate-100 text-slate-600 border-slate-300"
                                 : "bg-amber-50 text-amber-800 border-amber-300"
                             )}
                           >
                             <option value="PENDIENTE">🟡 PENDIENTE</option>
                             <option value="PAGADA">🟢 PAGADA</option>
+                            <option value="ANULADA">⚫ ANULADA</option>
                           </select>
                         </div>
 
@@ -718,32 +794,49 @@ export function PlanCuotasModal({
           </div>
 
           {/* Botones de acción modal */}
-          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isSubmitting}
-              className="px-3.5 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors"
-            >
-              Cancelar
-            </button>
-            {canManage && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-200">
+            <div>
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={handleAnularAcuerdo}
+                  disabled={isSubmitting}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 bg-slate-100 hover:bg-rose-50 hover:border-rose-300 hover:text-rose-700 text-slate-700 text-xs font-semibold transition-colors disabled:opacity-50"
+                  title="Anular cuotas pendientes por desistimiento del trabajador y cerrar acuerdo"
+                >
+                  <Ban className="h-3.5 w-3.5" />
+                  <span>Anular Acuerdo / Desistimiento</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2.5">
               <button
                 type="button"
-                onClick={handleSave}
+                onClick={onClose}
                 disabled={isSubmitting}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-[#E05A10] hover:bg-[#c94e0d] text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
+                className="px-3.5 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors"
               >
-                {isSubmitting ? (
-                  <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    <span>Guardando Acuerdo...</span>
-                  </>
-                ) : (
-                  <span>Guardar Acuerdo y Cuotas</span>
-                )}
+                Cancelar
               </button>
-            )}
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  disabled={isSubmitting}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-[#E05A10] hover:bg-[#c94e0d] text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
+                >
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>Guardando Acuerdo...</span>
+                    </>
+                  ) : (
+                    <span>Guardar Acuerdo y Cuotas</span>
+                  )}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

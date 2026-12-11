@@ -283,7 +283,7 @@ export async function fetchCompromisosComprasBrowser(): Promise<CompromisosCompr
       filters: (q) => q.eq("estado_cuota", "PENDIENTE"),
     }),
     fetchAllAuthenticated<Record<string, unknown>>("litigios_comparendos", {
-      select: "id, nombre_trabajador, rut_trabajador",
+      select: "id, nombre_trabajador, rut_trabajador, estado",
     }),
   ]);
 
@@ -354,11 +354,15 @@ export async function fetchCompromisosComprasBrowser(): Promise<CompromisosCompr
     });
   }
 
-  const compMap = new Map<string, { nombre_trabajador: string; rut_trabajador?: string | null }>();
+  const compMap = new Map<
+    string,
+    { nombre_trabajador: string; rut_trabajador?: string | null; estado?: string | null }
+  >();
   for (const comp of supaComps) {
     compMap.set(String(comp.id), {
       nombre_trabajador: String(comp.nombre_trabajador || "Trabajador"),
       rut_trabajador: comp.rut_trabajador ? String(comp.rut_trabajador) : null,
+      estado: comp.estado ? String(comp.estado).toUpperCase() : null,
     });
   }
 
@@ -366,6 +370,13 @@ export async function fetchCompromisosComprasBrowser(): Promise<CompromisosCompr
     const montoCuota = Number(q.monto_cuota || 0);
     if (montoCuota <= 0) continue;
     const compInfo = compMap.get(String(q.comparendo_id));
+    if (
+      compInfo?.estado === "DESISTIDO" ||
+      compInfo?.estado === "CERRADO" ||
+      compInfo?.estado === "PAGADO"
+    ) {
+      continue;
+    }
     const metodo = String(q.metodo_pago || "TRANSFERENCIA").toUpperCase();
     const isCheque = metodo === "CHEQUE";
     const nroCheque = q.numero_cheque ? String(q.numero_cheque) : "";
@@ -677,6 +688,7 @@ export async function fetchLitigiosComparendosBrowser(): Promise<{
       ),
     }));
 
+  let montoAcuerdosTotal = 0;
   let montoPendiente = 0;
   let montoSaldado = 0;
   let pendientesCount = 0;
@@ -684,12 +696,26 @@ export async function fetchLitigiosComparendosBrowser(): Promise<{
 
   for (const c of items) {
     const total = Number(c.monto_acuerdo_total || 0);
-    if (c.estado === "PAGADO") {
+    const compCuotas = c.cuotas || [];
+    const pagadoCuotas = compCuotas
+      .filter((q) => q.estado_cuota === "PAGADA")
+      .reduce((acc, q) => acc + Number(q.monto_cuota || 0), 0);
+    const pendienteCuotas = compCuotas
+      .filter((q) => q.estado_cuota === "PENDIENTE")
+      .reduce((acc, q) => acc + Number(q.monto_cuota || 0), 0);
+
+    if (c.estado === "DESISTIDO" || c.estado === "CERRADO") {
+      montoAcuerdosTotal += pagadoCuotas;
+      montoSaldado += pagadoCuotas;
+    } else if (c.estado === "PAGADO") {
+      montoAcuerdosTotal += total > 0 ? total : pagadoCuotas;
       saldadosCount += 1;
-      montoSaldado += total;
+      montoSaldado += compCuotas.length > 0 ? pagadoCuotas : total;
     } else {
+      montoAcuerdosTotal += total;
       pendientesCount += 1;
-      montoPendiente += total;
+      montoPendiente += compCuotas.length > 0 ? pendienteCuotas : total;
+      montoSaldado += pagadoCuotas;
     }
   }
 
@@ -697,7 +723,7 @@ export async function fetchLitigiosComparendosBrowser(): Promise<{
     items,
     kpis: {
       totalComparendos: items.length,
-      montoAcuerdosTotal: items.reduce((s, c) => s + Number(c.monto_acuerdo_total || 0), 0),
+      montoAcuerdosTotal,
       pendientesCount,
       montoPendiente,
       saldadosCount,

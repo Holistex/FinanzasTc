@@ -1341,8 +1341,6 @@ export async function getLitigiosComparendosAction(
 
   for (const c of itemsWithCuotas) {
     const totalAcuerdo = Number(c.monto_acuerdo_total || 0);
-    kpis.montoAcuerdosTotal += totalAcuerdo;
-
     const cuotas = c.cuotas || [];
     const pagadoEnCuotas = cuotas
       .filter((q) => q.estado_cuota === "PAGADA")
@@ -1352,11 +1350,17 @@ export async function getLitigiosComparendosAction(
       .filter((q) => q.estado_cuota === "PENDIENTE")
       .reduce((acc, q) => acc + Number(q.monto_cuota || 0), 0);
 
-    if (c.estado === "PAGADO") {
+    if (c.estado === "DESISTIDO" || c.estado === "CERRADO") {
+      // Excluir acuerdos desistidos/anulados en $0; sumar solo lo efectivamente pagado
+      kpis.montoAcuerdosTotal += pagadoEnCuotas;
+      kpis.montoSaldado += pagadoEnCuotas;
+    } else if (c.estado === "PAGADO") {
+      kpis.montoAcuerdosTotal += totalAcuerdo > 0 ? totalAcuerdo : pagadoEnCuotas;
       kpis.saldadosCount++;
-      kpis.montoSaldado += totalAcuerdo > 0 ? totalAcuerdo : pagadoEnCuotas;
+      kpis.montoSaldado += cuotas.length > 0 ? pagadoEnCuotas : totalAcuerdo;
     } else {
       // PENDIENTE o ACUERDO_EN_PAGO
+      kpis.montoAcuerdosTotal += totalAcuerdo;
       kpis.pendientesCount++;
       kpis.montoPendiente += cuotas.length > 0 ? pendienteEnCuotas : totalAcuerdo;
       kpis.montoSaldado += pagadoEnCuotas;
@@ -1493,7 +1497,8 @@ export async function upsertLitigioComparendoAction(
 export async function saveAcuerdoComparendoAction(
   comparendoId: string,
   montoTotal: number,
-  cuotas: Array<Partial<CuotaComparendo>>
+  cuotas: Array<Partial<CuotaComparendo>>,
+  overrideEstado?: EstadoComparendo
 ): Promise<{ success: boolean; data?: LitigioComparendo; error?: string }> {
   try {
     const auth = await assertCanManage(["litigios_comparendos", "reg_litigios"]);
@@ -1503,10 +1508,18 @@ export async function saveAcuerdoComparendoAction(
 
     const now = new Date().toISOString();
 
-    let nuevoEstado: EstadoComparendo = "PENDIENTE";
-    if (cuotas.length > 0) {
-      const allPaid = cuotas.every((q) => q.estado_cuota === "PAGADA");
-      nuevoEstado = allPaid ? "PAGADO" : "ACUERDO_EN_PAGO";
+    let nuevoEstado: EstadoComparendo = overrideEstado || "PENDIENTE";
+    if (!overrideEstado && cuotas.length > 0) {
+      const hasPendiente = cuotas.some((q) => q.estado_cuota === "PENDIENTE");
+      const hasPagada = cuotas.some((q) => q.estado_cuota === "PAGADA");
+      const allAnulada = cuotas.every((q) => q.estado_cuota === "ANULADA");
+      if (allAnulada) {
+        nuevoEstado = "DESISTIDO";
+      } else if (!hasPendiente && hasPagada) {
+        nuevoEstado = "PAGADO";
+      } else {
+        nuevoEstado = "ACUERDO_EN_PAGO";
+      }
     }
 
     const formattedCuotas: CuotaComparendo[] = cuotas.map((q, idx) => {
@@ -1648,10 +1661,18 @@ export async function togglePagoCuotaComparendoAction(
     const siblingCuotas = db.litigios_cuotas_comparendo.filter(
       (q) => q.comparendo_id === comparendoId
     );
+    const allAnulada =
+      siblingCuotas.length > 0 &&
+      siblingCuotas.every((q) => q.estado_cuota === "ANULADA");
     const allPaid =
       siblingCuotas.length > 0 &&
-      siblingCuotas.every((q) => q.estado_cuota === "PAGADA");
-    const compEstado: EstadoComparendo = allPaid ? "PAGADO" : "ACUERDO_EN_PAGO";
+      siblingCuotas.some((q) => q.estado_cuota === "PAGADA") &&
+      siblingCuotas.every((q) => q.estado_cuota !== "PENDIENTE");
+    const compEstado: EstadoComparendo = allAnulada
+      ? "DESISTIDO"
+      : allPaid
+      ? "PAGADO"
+      : "ACUERDO_EN_PAGO";
 
     const compIdx = db.litigios_comparendos.findIndex((c) => c.id === comparendoId);
     if (compIdx >= 0) {

@@ -210,12 +210,16 @@ export function ComparendosModuleView({
   const filteredItems = useMemo(() => {
     return items.filter((item) => {
       // 1. Tab filter:
-      // PENDIENTES: comparendos pendientes de comparendo o con cuotas activas (PENDIENTE o ACUERDO_EN_PAGO)
-      // PAGADAS: acuerdos concluidos y saldados al 100% (PAGADO)
+      // PENDIENTES: comparendos activos o con cuotas vigentes (PENDIENTE o ACUERDO_EN_PAGO)
+      // PAGADAS: casos cerrados o acuerdos saldados (PAGADO, DESISTIDO, CERRADO)
+      const esCerradoOSaldado =
+        item.estado === "PAGADO" ||
+        item.estado === "DESISTIDO" ||
+        item.estado === "CERRADO";
       if (activeTab === "PENDIENTES") {
-        if (item.estado === "PAGADO") return false;
+        if (esCerradoOSaldado) return false;
       } else {
-        if (item.estado !== "PAGADO") return false;
+        if (!esCerradoOSaldado) return false;
       }
 
       // 2. Causal filter
@@ -261,7 +265,10 @@ export function ComparendosModuleView({
     [items]
   );
   const saldadosTabCount = useMemo(
-    () => items.filter((c) => c.estado === "PAGADO").length,
+    () =>
+      items.filter(
+        (c) => c.estado === "PAGADO" || c.estado === "DESISTIDO" || c.estado === "CERRADO"
+      ).length,
     [items]
   );
 
@@ -542,7 +549,7 @@ export function ComparendosModuleView({
                   )}
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />
-                  <span>PAGADAS / ACUERDOS SALDADOS</span>
+                  <span>CERRADOS / ACUERDOS SALDADOS</span>
                   <span
                     className={cn(
                       "px-2 py-0.5 rounded-full text-[10px] font-bold",
@@ -839,9 +846,15 @@ export function ComparendosModuleView({
                           </div>
                         )}
                         {item.estado === "PAGADO" && (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
-                            <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
-                            PAGADO TOTAL
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                            PAGADO
+                          </span>
+                        )}
+                        {(item.estado === "DESISTIDO" || item.estado === "CERRADO") && (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-300">
+                            <span className="h-1.5 w-1.5 rounded-full bg-slate-500" />
+                            DESISTIDO / CERRADO
                           </span>
                         )}
                       </td>
@@ -1127,6 +1140,29 @@ export function ComparendosModuleView({
                   </div>
                 )}
 
+                {/* Estado del Caso */}
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Estado del Caso *
+                  </label>
+                  <select
+                    value={formData.estado}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        estado: e.target.value as EstadoComparendo,
+                      })
+                    }
+                    className="w-full px-3 py-1.5 text-xs font-semibold rounded-md bg-white border border-slate-300 text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#E05A10]/20 focus:border-[#E05A10]"
+                  >
+                    <option value="PENDIENTE">PENDIENTE (Activo / En curso)</option>
+                    <option value="ACUERDO_EN_PAGO">ACUERDO PAGO (Con plan de cuotas vigente)</option>
+                    <option value="DESISTIDO">CERRADO / DESISTIDO (Cerrado sin pago o por desistimiento)</option>
+                    <option value="CERRADO">CERRADO (Término sin pago)</option>
+                    <option value="PAGADO">PAGADO (Acuerdo saldado al 100%)</option>
+                  </select>
+                </div>
+
                 {/* Motivo / Observación */}
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -1186,8 +1222,13 @@ export function ComparendosModuleView({
           }}
           comparendo={acuerdoComparendo}
           bancos={bancos}
-          onSaveAcuerdo={async (comparendoId, montoTotal, cuotas) => {
-            const res = await saveAcuerdoComparendoAction(comparendoId, montoTotal, cuotas);
+          onSaveAcuerdo={async (comparendoId, montoTotal, cuotas, overrideEstado) => {
+            const res = await saveAcuerdoComparendoAction(
+              comparendoId,
+              montoTotal,
+              cuotas,
+              overrideEstado
+            );
             if (!res.success) {
               throw new Error(res.error || "Error al guardar el acuerdo.");
             }
