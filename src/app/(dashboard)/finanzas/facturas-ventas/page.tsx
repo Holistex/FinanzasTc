@@ -53,7 +53,7 @@ async function loadInitialFacturasVentasPageData(): Promise<{
 
     const initialFacturas = buildFacturasVentasResponse(rawFacturas, pagosMap, {
       page: 1,
-      pageSize: 15,
+      pageSize: 30,
     });
 
     const factoringClientes = !clientesRes.error && clientesRes.data

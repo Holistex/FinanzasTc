@@ -30,6 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { EmitidasMesPanel } from "./emitidas-mes-panel";
+import { classifyDocumentoTab } from "@/lib/data/facturas-ventas.shared";
 import {
   EmpresaFactoringCliente,
   EstadoDeudaTab,
@@ -113,7 +114,7 @@ export function FacturasVentasTable({
 }: FacturasVentasTableProps) {
   const queryClient = useQueryClient();
 
-  // Caché dinámico de TanStack Query para render instantáneo (<1ms) y revalidación con fallback JWT
+  // Caché dinámico de TanStack Query con revalidación inmediata al montar y respaldo JWT
   const { data: cachedResponse } = useQuery({
     queryKey: QUERY_KEYS.facturasVentas(1, 30),
     queryFn: async () => {
@@ -123,13 +124,31 @@ export function FacturasVentasTable({
       return browserRes?.paginated ?? res;
     },
     initialData: initialResponse,
-    staleTime: 5 * 60 * 1000,
+    staleTime: 0,
+    refetchOnMount: "always",
   });
 
   const router = useRouter();
   const [response, setResponse] = useState<PaginatedFacturasResponse>(
-    cachedResponse ?? initialResponse
+    initialResponse.data.length > 0 ? initialResponse : cachedResponse ?? initialResponse
   );
+
+  // Sincronizar estado local inmediatamente cuando cambian initialResponse o cachedResponse (navegación / router.refresh)
+  useEffect(() => {
+    setResponse(initialResponse);
+    queryClient.setQueryData(QUERY_KEYS.facturasVentas(1, 30), initialResponse);
+  }, [initialResponse, queryClient]);
+
+  useEffect(() => {
+    if (
+      cachedResponse &&
+      (cachedResponse.data.length > 0 ||
+        cachedResponse.pendientesCount > 0 ||
+        cachedResponse.pagadasCount > 0)
+    ) {
+      setResponse(cachedResponse);
+    }
+  }, [cachedResponse]);
   const [isPending, startTransition] = useTransition();
 
   // Pestaña activa: 1. PENDIENTES | 2. PAGADAS | 3. FAC_NC | 4. RESUMEN | 5. EMITIDAS_MES
@@ -170,20 +189,16 @@ export function FacturasVentasTable({
       if (browserRes) {
         setAllFacturas(browserRes.allFacturas);
         setResumenFacturas(browserRes.allFacturas);
-        if (response.data.length === 0) {
-          setResponse(browserRes.paginated);
-          queryClient.setQueryData(QUERY_KEYS.facturasVentas(1, 30), browserRes.paginated);
-        }
+        setResponse(browserRes.paginated);
+        queryClient.setQueryData(QUERY_KEYS.facturasVentas(1, 30), browserRes.paginated);
       }
     } catch {
       const browserRes = await fetchFacturasVentasBrowser().catch(() => null);
       if (browserRes) {
         setAllFacturas(browserRes.allFacturas);
         setResumenFacturas(browserRes.allFacturas);
-        if (response.data.length === 0) {
-          setResponse(browserRes.paginated);
-          queryClient.setQueryData(QUERY_KEYS.facturasVentas(1, 30), browserRes.paginated);
-        }
+        setResponse(browserRes.paginated);
+        queryClient.setQueryData(QUERY_KEYS.facturasVentas(1, 30), browserRes.paginated);
       }
     } finally {
       setIsLoadingAllFacturas(false);
@@ -806,24 +821,43 @@ export function FacturasVentasTable({
           Pestaña 3: FAC / NC (DTE 61 + Facturas DTE 33 saldadas a $0 por Nota de Crédito sin flujo de caja)
       ===================================================================== */}
       {(() => {
+        let pendientesTabCount = response.pendientesCount;
+        let pagadasTabCount = response.pagadasCount;
+        let facNcTabCount = response.facNcCount ?? 0;
+
+        if (allFacturas !== null) {
+          let p = 0;
+          let g = 0;
+          let fn = 0;
+          for (const f of allFacturas) {
+            const tab = classifyDocumentoTab(f);
+            if (tab === "PENDIENTES") p += 1;
+            else if (tab === "PAGADAS") g += 1;
+            else fn += 1;
+          }
+          pendientesTabCount = p;
+          pagadasTabCount = g;
+          facNcTabCount = fn;
+        }
+
         const allTabs = [
           {
             id: "PENDIENTES" as VentasViewTab,
             label: "Facturas Pendientes / Deuda",
             icon: Clock,
-            count: response.pendientesCount,
+            count: pendientesTabCount,
           },
           {
             id: "PAGADAS" as VentasViewTab,
             label: "Facturas Pagadas",
             icon: CheckCircle2,
-            count: response.pagadasCount,
+            count: pagadasTabCount,
           },
           {
             id: "FAC_NC" as VentasViewTab,
             label: "FAC / NC",
             icon: FileDiff,
-            count: response.facNcCount ?? 0,
+            count: facNcTabCount,
           },
           {
             id: "RESUMEN" as VentasViewTab,

@@ -201,6 +201,7 @@ export async function registrarPagoFacturaAction(params: {
     revalidatePath("/ventas-tensacon/facturas-ventas");
     revalidatePath("/ventas-tensacon/gestion-cobranza");
     revalidatePath("/ventas-tensacon/reportes");
+    revalidatePath("/ventas-tensacon/reportes");
     return {
       success: true,
       nuevaDeuda,
@@ -235,6 +236,9 @@ export async function registrarPagoFacturaAction(params: {
 
   writeLocalDb(db);
   revalidatePath("/finanzas/facturas-ventas");
+  revalidatePath("/ventas-tensacon/facturas-ventas");
+  revalidatePath("/ventas-tensacon/gestion-cobranza");
+  revalidatePath("/ventas-tensacon/reportes");
   revalidatePath("/finanzas/facturas-ventas/factoring-clientes");
 
   return {
@@ -499,6 +503,7 @@ export async function injectSiiCsvBatchAction(csvText: string): Promise<{
     revalidatePath("/finanzas/facturas-ventas");
     revalidatePath("/ventas-tensacon/facturas-ventas");
     revalidatePath("/ventas-tensacon/gestion-cobranza");
+    revalidatePath("/ventas-tensacon/reportes");
     return {
       insertedCount: finalNewRows.length,
       omittedCount: totalOmitted,
@@ -570,6 +575,9 @@ export async function injectSiiCsvBatchAction(csvText: string): Promise<{
 
   writeLocalDb(db);
   revalidatePath("/finanzas/facturas-ventas");
+  revalidatePath("/ventas-tensacon/facturas-ventas");
+  revalidatePath("/ventas-tensacon/gestion-cobranza");
+  revalidatePath("/ventas-tensacon/reportes");
 
   return {
     insertedCount: trulyNewRows.length,
@@ -770,6 +778,7 @@ export async function asignarOnFacturaAction(params: {
     revalidatePath("/finanzas/facturas-ventas");
     revalidatePath("/ventas-tensacon/facturas-ventas");
     revalidatePath("/ventas-tensacon/gestion-cobranza");
+    revalidatePath("/ventas-tensacon/reportes");
     revalidatePath("/finanzas/facturas-ventas/gestion-cobranza");
   };
 
