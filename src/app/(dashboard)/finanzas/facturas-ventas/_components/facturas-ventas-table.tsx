@@ -782,8 +782,8 @@ export function FacturasVentasTable({
         </div>
 
         <Link
-          href="/finanzas/facturas-ventas/factoring-clientes"
-          title="Ir al submódulo Factoring Clientes"
+          href="/ventas-tensacon/reportes?tab=deuda_clientes"
+          title="Ir a Reportes de Ventas / Deuda Clientes"
           className="bg-white hover:bg-orange-50/30 border border-slate-200 border-l-4 border-l-[#E05A10] rounded-md px-3 py-2 shadow-sm flex items-center justify-between transition-colors"
         >
           <div>

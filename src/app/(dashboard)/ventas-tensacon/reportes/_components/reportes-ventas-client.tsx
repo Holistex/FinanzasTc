@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo, useState, useRef, useEffect } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import {
@@ -44,6 +45,7 @@ import {
 interface ReportesVentasClientProps {
   facturas: FacturaVenta[];
   catalogoOn: MantenedorON[];
+  initialTab?: "reporte_ventas" | "deuda_clientes";
 }
 
 interface MonthlyPoint {
@@ -374,7 +376,11 @@ const PAGE_SIZE = 30;
 export function ReportesVentasClient({
   facturas: initialFacturas,
   catalogoOn: initialCatalogoOn,
+  initialTab = "reporte_ventas",
 }: ReportesVentasClientProps) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   const [facturas, setFacturas] = useState<FacturaVenta[]>(initialFacturas);
   const [catalogoOn, setCatalogoOn] = useState<MantenedorON[]>(initialCatalogoOn);
 
@@ -428,7 +434,35 @@ export function ReportesVentasClient({
   const [isClienteOpen, setIsClienteOpen] = useState<boolean>(false);
   const clienteDropdownRef = useRef<HTMLDivElement>(null);
 
-  const [activeTab, setActiveTab] = useState<ReporteTab>("reporte_ventas");
+  const urlTabParam = String(searchParams?.get("tab") || "")
+    .trim()
+    .toLowerCase();
+  const resolvedInitialTab: ReporteTab =
+    urlTabParam === "deuda_clientes" || urlTabParam === "deuda-clientes"
+      ? "deuda_clientes"
+      : initialTab;
+
+  const [activeTab, setActiveTab] = useState<ReporteTab>(resolvedInitialTab);
+
+  useEffect(() => {
+    const param = String(searchParams?.get("tab") || "")
+      .trim()
+      .toLowerCase();
+    if (param === "deuda_clientes" || param === "deuda-clientes") {
+      setActiveTab("deuda_clientes");
+    } else if (param === "reporte_ventas" || param === "reporte-ventas") {
+      setActiveTab("reporte_ventas");
+    }
+  }, [searchParams]);
+
+  const handleTabChange = (nextTab: ReporteTab) => {
+    setActiveTab(nextTab);
+    const nextUrl =
+      nextTab === "deuda_clientes"
+        ? `${pathname}?tab=deuda_clientes`
+        : pathname;
+    router.replace(nextUrl, { scroll: false });
+  };
   const [alcanceCartera, setAlcanceCartera] =
     useState<AlcanceCartera>("FACTORING");
   const [expandedEntidades, setExpandedEntidades] = useState<
@@ -1635,7 +1669,7 @@ export function ReportesVentasClient({
             type="button"
             role="tab"
             aria-selected={activeTab === "reporte_ventas"}
-            onClick={() => setActiveTab("reporte_ventas")}
+            onClick={() => handleTabChange("reporte_ventas")}
             className={cn(
               "inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all cursor-pointer",
               activeTab === "reporte_ventas"
@@ -1658,7 +1692,7 @@ export function ReportesVentasClient({
             type="button"
             role="tab"
             aria-selected={activeTab === "deuda_clientes"}
-            onClick={() => setActiveTab("deuda_clientes")}
+            onClick={() => handleTabChange("deuda_clientes")}
             className={cn(
               "inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all cursor-pointer",
               activeTab === "deuda_clientes"

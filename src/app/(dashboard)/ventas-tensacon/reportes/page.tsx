@@ -109,7 +109,11 @@ async function loadReportesVentasData(): Promise<{
   };
 }
 
-export default async function ReportesVentasPage() {
+export default async function ReportesVentasPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ tab?: string }>;
+}) {
   const session = await getServerUserSession();
   const access = getModuleAccess(session, [
     "reportes_ventas",
@@ -122,7 +126,22 @@ export default async function ReportesVentasPage() {
     redirect("/bienvenida");
   }
 
-  const { facturas, catalogoOn } = await loadReportesVentasData();
+  const [sp, { facturas, catalogoOn }] = await Promise.all([
+    searchParams ? searchParams : Promise.resolve({} as { tab?: string }),
+    loadReportesVentasData(),
+  ]);
 
-  return <ReportesVentasClient facturas={facturas} catalogoOn={catalogoOn} />;
+  const rawTab = String(sp?.tab || "").trim().toLowerCase();
+  const initialTab =
+    rawTab === "deuda_clientes" || rawTab === "deuda-clientes"
+      ? "deuda_clientes"
+      : "reporte_ventas";
+
+  return (
+    <ReportesVentasClient
+      facturas={facturas}
+      catalogoOn={catalogoOn}
+      initialTab={initialTab}
+    />
+  );
 }
