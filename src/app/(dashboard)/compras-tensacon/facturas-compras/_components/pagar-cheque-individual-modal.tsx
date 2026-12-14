@@ -79,12 +79,31 @@ export function PagarChequeIndividualModal({
     try {
       const session = await waitForAuthenticatedSession();
 
-      if (session?.access_token && cheque.chequeIds.length > 0) {
+      if (session?.access_token) {
         const nowIso = new Date().toISOString();
         const usuarioNombre =
           session.user?.user_metadata?.nombre ||
           session.user?.email ||
           "Sistema";
+
+        // Resolver IDs de tramos activos (usando chequeIds agrupados o respaldo en vivo por numero_cheque sin exigir banco_emisor exacto)
+        let effectiveChequeIds = cheque.chequeIds.filter(Boolean);
+        if (effectiveChequeIds.length === 0) {
+          const { data: liveTramos } = await supabaseBrowser
+            .from("cheques_compras")
+            .select("id, estado")
+            .eq("numero_cheque", String(cheque.numeroCheque).trim());
+
+          effectiveChequeIds = (liveTramos || [])
+            .filter((r) =>
+              ["EMITIDO", "PENDIENTE"].includes(
+                String((r as Record<string, unknown>).estado || "EMITIDO")
+                  .trim()
+                  .toUpperCase()
+              )
+            )
+            .map((r) => String((r as Record<string, unknown>).id));
+        }
 
         // Paso A (Atómico): Verificar duplicado e insertar PRIMERO en pagos_facturas_compras con modalidad: "CHEQUE"
         const compRef = `Cheque #${cheque.numeroCheque} (${cheque.bancoEmisor})`;
@@ -187,33 +206,35 @@ export function PagarChequeIndividualModal({
           return;
         }
 
-        // Paso B: Solo si pagos_facturas_compras fue exitoso, marcar tramos en cheques_compras como COBRADO
-        const { error: errChk } = await supabaseBrowser
-          .from("cheques_compras")
-          .update({
-            estado: "COBRADO",
-            fecha_pago_real: fechaPagoReal,
-            pagado_por: usuarioNombre,
-            updated_at: nowIso,
-          })
-          .in("id", cheque.chequeIds);
-
-        if (errChk) {
-          const retryChk = await supabaseBrowser
+        // Paso B: Solo si pagos_facturas_compras fue exitoso y existen tramos en cheques_compras, marcarlos como COBRADO
+        if (effectiveChequeIds.length > 0) {
+          const { error: errChk } = await supabaseBrowser
             .from("cheques_compras")
             .update({
               estado: "COBRADO",
+              fecha_pago_real: fechaPagoReal,
+              pagado_por: usuarioNombre,
               updated_at: nowIso,
             })
-            .in("id", cheque.chequeIds);
-          if (retryChk.error) {
-            setErrorMsg(`Pago registrado, pero falló actualizar cheque: ${retryChk.error.message}`);
-            return;
+            .in("id", effectiveChequeIds);
+
+          if (errChk) {
+            const retryChk = await supabaseBrowser
+              .from("cheques_compras")
+              .update({
+                estado: "COBRADO",
+                updated_at: nowIso,
+              })
+              .in("id", effectiveChequeIds);
+            if (retryChk.error) {
+              setErrorMsg(`Pago registrado, pero falló actualizar cheque: ${retryChk.error.message}`);
+              return;
+            }
           }
         }
 
         // Paso C: Evaluar cada factura involucrada
-        const chequeIdsSet = new Set(cheque.chequeIds);
+        const chequeIdsSet = new Set(effectiveChequeIds);
         for (const fac of cheque.facturas) {
           const { data: remRows } = await supabaseBrowser
             .from("cheques_compras")
@@ -299,6 +320,7 @@ export function PagarChequeIndividualModal({
 
       const res = await pagarChequeIndividualAction({
         chequeIds: cheque.chequeIds,
+        facturaIds: cheque.facturas.map((f) => f.id),
         numeroCheque: cheque.numeroCheque,
         bancoEmisor: cheque.bancoEmisor,
         fechaVencimiento: cheque.fechaVencimiento,

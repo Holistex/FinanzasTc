@@ -2473,6 +2473,7 @@ export async function emitirCanjeChequesLoteAction(
  */
 export async function pagarChequeIndividualAction(params: {
   chequeIds?: string[];
+  facturaIds?: string[];
   numeroCheque: string;
   bancoEmisor: string;
   fechaVencimiento: string;
@@ -2498,37 +2499,105 @@ export async function pagarChequeIndividualAction(params: {
 
     let tramosTarget: ChequeCompra[] = [];
 
+    const numeroChequeLimpio = String(params.numeroCheque || "").trim();
+
     if (supabase) {
-      let query = supabase
-        .from("cheques_compras")
-        .select("*")
-        .in("estado", ["EMITIDO", "PENDIENTE"]);
       if (params.chequeIds && params.chequeIds.length > 0) {
-        query = query.in("id", params.chequeIds);
-      } else {
-        query = query
-          .eq("numero_cheque", params.numeroCheque)
-          .eq("banco_emisor", params.bancoEmisor)
-          .eq("fecha_vencimiento", params.fechaVencimiento);
+        const { data: supaByIds } = await supabase
+          .from("cheques_compras")
+          .select("*")
+          .in("id", params.chequeIds);
+        if (supaByIds && supaByIds.length > 0) {
+          tramosTarget = (supaByIds as ChequeCompra[]).filter((c) =>
+            ["EMITIDO", "PENDIENTE"].includes(
+              String(c.estado || "EMITIDO").trim().toUpperCase()
+            )
+          );
+        }
       }
-      const { data: supaChks } = await query;
-      if (supaChks && supaChks.length > 0) {
-        tramosTarget = supaChks as ChequeCompra[];
+
+      // Respaldo en vivo por numero_cheque sin exigir coincidencia estricta de banco_emisor
+      if (tramosTarget.length === 0 && numeroChequeLimpio) {
+        const { data: supaByNum } = await supabase
+          .from("cheques_compras")
+          .select("*")
+          .eq("numero_cheque", numeroChequeLimpio);
+        if (supaByNum && supaByNum.length > 0) {
+          tramosTarget = (supaByNum as ChequeCompra[]).filter((c) =>
+            ["EMITIDO", "PENDIENTE"].includes(
+              String(c.estado || "EMITIDO").trim().toUpperCase()
+            )
+          );
+        }
       }
     }
 
     if (tramosTarget.length === 0) {
       tramosTarget = db.cheques_compras.filter((c) => {
-        if (c.estado !== "EMITIDO" && (c.estado as string) !== "PENDIENTE") return false;
+        const est = String(c.estado || "EMITIDO").trim().toUpperCase();
+        if (est !== "EMITIDO" && est !== "PENDIENTE") return false;
         if (params.chequeIds && params.chequeIds.length > 0) {
           return params.chequeIds.includes(c.id);
         }
-        return (
-          c.numero_cheque.trim() === params.numeroCheque.trim() &&
-          c.banco_emisor.trim() === params.bancoEmisor.trim() &&
-          c.fecha_vencimiento.slice(0, 10) === params.fechaVencimiento.slice(0, 10)
-        );
+        return String(c.numero_cheque || "").trim() === numeroChequeLimpio;
       });
+    }
+
+    // Fallback final para facturas legacy en estado CHEQUE sin filas activas en cheques_compras
+    let isLegacySinTramos = false;
+    if (tramosTarget.length === 0) {
+      let legacyFacturas: FacturaCompra[] = [];
+      if (supabase) {
+        if (params.facturaIds && params.facturaIds.length > 0) {
+          const { data: supaFacById } = await supabase
+            .from("facturas_compras")
+            .select("*")
+            .in("id", params.facturaIds);
+          if (supaFacById) legacyFacturas = supaFacById as FacturaCompra[];
+        } else if (numeroChequeLimpio) {
+          const { data: supaFacByNum } = await supabase
+            .from("facturas_compras")
+            .select("*")
+            .eq("numero_cheque", numeroChequeLimpio)
+            .in("estado", ["CHEQUE", "PENDIENTE"]);
+          if (supaFacByNum) legacyFacturas = supaFacByNum as FacturaCompra[];
+        }
+      }
+      if (legacyFacturas.length === 0) {
+        legacyFacturas = db.facturas_compras.filter((f) => {
+          if (params.facturaIds && params.facturaIds.length > 0) {
+            return params.facturaIds.includes(f.id);
+          }
+          return (
+            numeroChequeLimpio &&
+            String(f.numero_cheque || "").trim() === numeroChequeLimpio &&
+            (f.estado === "CHEQUE" || f.modalidad_pago === "CHEQUE")
+          );
+        });
+      }
+
+      if (legacyFacturas.length > 0) {
+        isLegacySinTramos = true;
+        tramosTarget = legacyFacturas.map((f) => {
+          const monto = Math.round(
+            Number(f.saldo_pendiente ?? f.monto_saldo ?? f.monto_total ?? 0)
+          );
+          return {
+            id: "",
+            factura_id: f.id,
+            numero_cheque: numeroChequeLimpio || String(f.numero_cheque || ""),
+            banco_emisor: f.banco_emisor || params.bancoEmisor || "",
+            fecha_vencimiento:
+              f.fecha_vencimiento_cheque || params.fechaVencimiento || nowIso.slice(0, 10),
+            monto_capital: monto,
+            monto_interes: 0,
+            monto_cheque: monto,
+            estado: "EMITIDO",
+            factoring_nombre: f.factoring_nombre || null,
+            created_at: f.created_at || nowIso,
+          } as ChequeCompra;
+        });
+      }
     }
 
     if (tramosTarget.length === 0) {
@@ -2548,7 +2617,9 @@ export async function pagarChequeIndividualAction(params: {
       0
     );
 
-    const targetIds = tramosTarget.map((t) => t.id);
+    const targetIds = isLegacySinTramos
+      ? []
+      : tramosTarget.map((t) => t.id).filter(Boolean);
     const affectedFacturaIds = Array.from(new Set(tramosTarget.map((t) => t.factura_id)));
 
     // Obtener metadata de facturas involucradas (folios, proveedor, factoring)
@@ -2700,24 +2771,26 @@ export async function pagarChequeIndividualAction(params: {
         }
       }
 
-      const { error: updChkErr } = await supabase
-        .from("cheques_compras")
-        .update({
-          estado: "COBRADO",
-          fecha_pago_real: params.fechaPagoReal,
-          pagado_por: usuarioSesion,
-          updated_at: nowIso,
-        })
-        .in("id", targetIds);
-
-      if (updChkErr) {
-        await supabase
+      if (targetIds.length > 0) {
+        const { error: updChkErr } = await supabase
           .from("cheques_compras")
           .update({
             estado: "COBRADO",
+            fecha_pago_real: params.fechaPagoReal,
+            pagado_por: usuarioSesion,
             updated_at: nowIso,
           })
           .in("id", targetIds);
+
+        if (updChkErr) {
+          await supabase
+            .from("cheques_compras")
+            .update({
+              estado: "COBRADO",
+              updated_at: nowIso,
+            })
+            .in("id", targetIds);
+        }
       }
     }
 
