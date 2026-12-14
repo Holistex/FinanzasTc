@@ -832,122 +832,197 @@ export async function renovarGarantiaAction(input: {
   nuevaFechaVencimiento: string;
   observaciones?: string;
   usuarioId?: string;
-}): Promise<{ success: boolean; contador_renovaciones: number; nueva_fecha_vencimiento: string }> {
-  const targetKey =
-    input.tipo === "BOLETA" ? "garantias_boletas" : "garantias_polizas";
-  const auth = await assertCanManage([targetKey]);
-  if (!auth.authorized) {
-    throw new Error(auth.error || "Acceso denegado.");
-  }
-
-  if (!input.id) throw new Error("ID de garantía no proporcionado.");
-  if (!input.nuevaFechaVencimiento) throw new Error("Debe ingresar la nueva fecha de vencimiento.");
-
-  const tableName = input.tipo === "BOLETA" ? "boletas_garantias" : "polizas_garantias";
-  const path = input.tipo === "BOLETA" ? "/gestion-garantias/boletas-garantias" : "/gestion-garantias/polizas-garantias";
-
-  let fechaAnterior = "";
-  let nuevoContador = 1;
-
-  if (isServerSupabaseConfigured()) {
-    const supabase = await createServerSupabaseClient();
-    const { data: currentDoc, error: fetchErr } = await supabase
-      .from(tableName)
-      .select("fecha_vencimiento, contador_renovaciones")
-      .eq("id", input.id)
-      .single();
-
-    if (fetchErr) {
-      throw new Error(`Error al consultar garantía en Supabase: ${fetchErr.message}`);
+  usuarioNombre?: string;
+}): Promise<{
+  success: boolean;
+  error?: string;
+  contador_renovaciones?: number;
+  nueva_fecha_vencimiento?: string;
+}> {
+  try {
+    const targetKey =
+      input.tipo === "BOLETA" ? "garantias_boletas" : "garantias_polizas";
+    const auth = await assertCanManage([targetKey]);
+    if (!auth.authorized) {
+      return { success: false, error: auth.error || "Acceso denegado." };
     }
 
-    if (currentDoc) {
-      fechaAnterior = currentDoc.fecha_vencimiento;
-      nuevoContador = (currentDoc.contador_renovaciones || 0) + 1;
-
-      const { error: updateErr } = await supabase
-        .from(tableName)
-        .update({
-          fecha_vencimiento: input.nuevaFechaVencimiento,
-          contador_renovaciones: nuevoContador,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", input.id);
-
-      if (updateErr) {
-        throw new Error(`Error al renovar garantía en Supabase: ${updateErr.message}`);
-      }
-
-      // Registrar en historial
-      const { error: histErr } = await supabase.from("historial_renovaciones_garantias").insert({
-        tipo_garantia: input.tipo,
-        documento_id: input.id,
-        nro_renovacion: nuevoContador,
-        fecha_vencimiento_anterior: fechaAnterior,
-        fecha_vencimiento_nueva: input.nuevaFechaVencimiento,
-        observaciones: input.observaciones?.trim() || null,
-        usuario_id: input.usuarioId || null,
-        created_at: new Date().toISOString(),
-      });
-
-      if (histErr) {
-        throw new Error(`Error al registrar historial de renovación en Supabase: ${histErr.message}`);
-      }
-
-      revalidatePath(path);
+    const garantiaId = String(input.id || "").trim();
+    if (!garantiaId) {
+      return { success: false, error: "ID de garantía no proporcionado." };
+    }
+    if (!input.nuevaFechaVencimiento) {
       return {
-        success: true,
-        contador_renovaciones: nuevoContador,
-        nueva_fecha_vencimiento: input.nuevaFechaVencimiento,
+        success: false,
+        error: "Debe ingresar la nueva fecha de vencimiento.",
       };
     }
+
+    const tableName =
+      input.tipo === "BOLETA" ? "boletas_garantias" : "polizas_garantias";
+    const obsText = input.observaciones?.trim() || "Renovación de vigencia";
+    const usuarioNombre =
+      input.usuarioNombre ||
+      auth.session?.nombre ||
+      auth.session?.usuario ||
+      "Usuario Sistema";
+    const nowIso = new Date().toISOString();
+
+    let fechaAnterior: string | null = null;
+    let nuevoContador = 1;
+
+    if (isServerSupabaseConfigured()) {
+      const supabase = await createServerSupabaseClient();
+      const { data: currentDoc, error: fetchErr } = await supabase
+        .from(tableName)
+        .select("fecha_vencimiento, contador_renovaciones")
+        .eq("id", garantiaId)
+        .maybeSingle();
+
+      if (fetchErr) {
+        return {
+          success: false,
+          error: `Error al consultar garantía en Supabase: ${fetchErr.message}`,
+        };
+      }
+
+      if (currentDoc) {
+        fechaAnterior = currentDoc.fecha_vencimiento || null;
+        nuevoContador = Number(currentDoc.contador_renovaciones || 0) + 1;
+
+        const { error: updateErr } = await supabase
+          .from(tableName)
+          .update({
+            fecha_vencimiento: input.nuevaFechaVencimiento,
+            contador_renovaciones: nuevoContador,
+            updated_at: nowIso,
+          })
+          .eq("id", garantiaId);
+
+        if (updateErr) {
+          return {
+            success: false,
+            error: `Error al renovar garantía en Supabase: ${updateErr.message}`,
+          };
+        }
+
+        // Registrar en historial con compatibilidad total de columnas
+        const fullHistPayload: Record<string, unknown> = {
+          garantia_id: garantiaId,
+          documento_id: garantiaId,
+          tipo_garantia: input.tipo,
+          tipo_documento: input.tipo,
+          nro_renovacion: nuevoContador,
+          fecha_vencimiento_anterior: fechaAnterior,
+          fecha_vencimiento_nueva: input.nuevaFechaVencimiento,
+          observacion: obsText,
+          observaciones: obsText,
+          descripcion: obsText,
+          estado_gestion: "Renovación aplicada",
+          usuario_nombre: usuarioNombre,
+          usuario_id: input.usuarioId || null,
+          created_at: nowIso,
+        };
+
+        const { error: histErr } = await supabase
+          .from("historial_renovaciones_garantias")
+          .insert(fullHistPayload);
+
+        if (histErr) {
+          // Reintento con columnas base si la tabla remota usa esquema simplificado
+          const compatHistPayload = {
+            documento_id: garantiaId,
+            tipo_garantia: input.tipo,
+            nro_renovacion: nuevoContador,
+            fecha_vencimiento_anterior: fechaAnterior,
+            fecha_vencimiento_nueva: input.nuevaFechaVencimiento,
+            observaciones: obsText,
+            usuario_id: input.usuarioId || null,
+            created_at: nowIso,
+          };
+          const { error: compatErr } = await supabase
+            .from("historial_renovaciones_garantias")
+            .insert(compatHistPayload);
+
+          if (compatErr) {
+            return {
+              success: false,
+              error: `Se actualizó la vigencia pero falló el registro en bitácora: ${compatErr.message}`,
+            };
+          }
+        }
+
+        revalidatePath("/gestion-garantias/polizas-garantias");
+        revalidatePath("/gestion-garantias/boletas-garantias");
+        revalidatePath("/gestion-garantias/reportes");
+        return {
+          success: true,
+          contador_renovaciones: nuevoContador,
+          nueva_fecha_vencimiento: input.nuevaFechaVencimiento,
+        };
+      }
+    }
+
+    // Fallback Local DB
+    const db = readLocalDb();
+    if (!db.boletas_garantias) db.boletas_garantias = [];
+    if (!db.polizas_garantias) db.polizas_garantias = [];
+
+    const list =
+      input.tipo === "BOLETA" ? db.boletas_garantias : db.polizas_garantias;
+    const idx = list.findIndex((item) => item.id === garantiaId);
+
+    if (idx === -1) {
+      return {
+        success: false,
+        error: "El documento de garantía no fue encontrado.",
+      };
+    }
+
+    fechaAnterior = list[idx].fecha_vencimiento || null;
+    nuevoContador = Number(list[idx].contador_renovaciones || 0) + 1;
+
+    list[idx].fecha_vencimiento = input.nuevaFechaVencimiento;
+    list[idx].contador_renovaciones = nuevoContador;
+    list[idx].updated_at = nowIso;
+
+    if (!db.historial_renovaciones_garantias) {
+      db.historial_renovaciones_garantias = [];
+    }
+
+    const logEntry: HistorialRenovacionGarantia = {
+      id: `ren-${Date.now()}`,
+      tipo_garantia: input.tipo,
+      tipo_documento: input.tipo,
+      documento_id: garantiaId,
+      nro_renovacion: nuevoContador,
+      fecha_vencimiento_anterior: fechaAnterior || "",
+      fecha_vencimiento_nueva: input.nuevaFechaVencimiento,
+      observaciones: obsText,
+      usuario_id: input.usuarioId || null,
+      created_at: nowIso,
+    };
+
+    db.historial_renovaciones_garantias.unshift(logEntry);
+    writeLocalDb(db);
+
+    revalidatePath("/gestion-garantias/polizas-garantias");
+    revalidatePath("/gestion-garantias/boletas-garantias");
+    revalidatePath("/gestion-garantias/reportes");
+    return {
+      success: true,
+      contador_renovaciones: nuevoContador,
+      nueva_fecha_vencimiento: input.nuevaFechaVencimiento,
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error inesperado al aplicar renovación.",
+    };
   }
-
-  // Fallback Local DB
-  const db = readLocalDb();
-  if (!db.boletas_garantias) db.boletas_garantias = [];
-  if (!db.polizas_garantias) db.polizas_garantias = [];
-
-  const list = input.tipo === "BOLETA" ? db.boletas_garantias : db.polizas_garantias;
-  const idx = list.findIndex((item) => item.id === input.id);
-
-  if (idx === -1) {
-    throw new Error("El documento de garantía no fue encontrado.");
-  }
-
-  fechaAnterior = list[idx].fecha_vencimiento;
-  nuevoContador = (list[idx].contador_renovaciones || 0) + 1;
-
-  list[idx].fecha_vencimiento = input.nuevaFechaVencimiento;
-  list[idx].contador_renovaciones = nuevoContador;
-  list[idx].updated_at = new Date().toISOString();
-
-  if (!db.historial_renovaciones_garantias) {
-    db.historial_renovaciones_garantias = [];
-  }
-
-  const logEntry: HistorialRenovacionGarantia = {
-    id: `ren-${Date.now()}`,
-    tipo_garantia: input.tipo,
-    tipo_documento: input.tipo,
-    documento_id: input.id,
-    nro_renovacion: nuevoContador,
-    fecha_vencimiento_anterior: fechaAnterior,
-    fecha_vencimiento_nueva: input.nuevaFechaVencimiento,
-    observaciones: input.observaciones?.trim() || null,
-    usuario_id: input.usuarioId || null,
-    created_at: new Date().toISOString(),
-  };
-
-  db.historial_renovaciones_garantias.unshift(logEntry);
-  writeLocalDb(db);
-
-  revalidatePath(path);
-  return {
-    success: true,
-    contador_renovaciones: nuevoContador,
-    nueva_fecha_vencimiento: input.nuevaFechaVencimiento,
-  };
 }
 
 export async function getHistorialRenovacionesAction(
@@ -962,11 +1037,28 @@ export async function getHistorialRenovacionesAction(
       const { data, error } = await supabase
         .from("historial_renovaciones_garantias")
         .select("*")
-        .eq("documento_id", documentoId)
+        .or(`garantia_id.eq.${documentoId},documento_id.eq.${documentoId}`)
+        .not("fecha_vencimiento_nueva", "is", null)
         .order("created_at", { ascending: false });
 
-      if (!error && data && data.length > 0) {
-        return data as HistorialRenovacionGarantia[];
+      if (!error && data) {
+        return (data as HistorialRenovacionGarantia[]).filter((h) =>
+          Boolean(h.fecha_vencimiento_nueva)
+        );
+      }
+
+      // Fallback si la columna garantia_id no existe en el esquema remoto
+      const { data: fallbackData, error: fallbackErr } = await supabase
+        .from("historial_renovaciones_garantias")
+        .select("*")
+        .eq("documento_id", documentoId)
+        .not("fecha_vencimiento_nueva", "is", null)
+        .order("created_at", { ascending: false });
+
+      if (!fallbackErr && fallbackData) {
+        return (fallbackData as HistorialRenovacionGarantia[]).filter((h) =>
+          Boolean(h.fecha_vencimiento_nueva)
+        );
       }
     } catch {
       // Fallback a local DB
@@ -976,7 +1068,10 @@ export async function getHistorialRenovacionesAction(
   const db = readLocalDb();
   const list = db.historial_renovaciones_garantias || [];
   return list
-    .filter((h) => h.documento_id === documentoId)
+    .filter(
+      (h) =>
+        h.documento_id === documentoId && Boolean(h.fecha_vencimiento_nueva)
+    )
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
 

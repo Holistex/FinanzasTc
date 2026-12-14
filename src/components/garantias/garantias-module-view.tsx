@@ -723,7 +723,9 @@ export function GarantiasModuleView({
       setLoadingHistorial(true);
       try {
         const hist = await onGetHistorialAction(tipo, item.id);
-        setHistorialRenovaciones(hist || []);
+        setHistorialRenovaciones(
+          (hist || []).filter((h) => Boolean(h.fecha_vencimiento_nueva))
+        );
       } catch {
         setHistorialRenovaciones([]);
       } finally {
@@ -772,12 +774,48 @@ export function GarantiasModuleView({
     setIsRenovando(true);
     setFormError(null);
     try {
-      await onRenovarAction({
+      const res = await onRenovarAction({
         tipo,
         id: editingItem.id,
         nuevaFechaVencimiento: formData.nueva_fecha_vencimiento,
         observaciones: formData.observaciones_renovacion.trim() || undefined,
       });
+
+      if (res && res.success === false) {
+        setFormError(res.error || "Error al procesar la renovación de garantía.");
+        return;
+      }
+
+      const nuevoContador =
+        res?.contador_renovaciones ??
+        Number(editingItem.contador_renovaciones || 0) + 1;
+      const nuevaFecha =
+        res?.nueva_fecha_vencimiento || formData.nueva_fecha_vencimiento;
+
+      setEditingItem((prev) =>
+        prev
+          ? {
+              ...prev,
+              fecha_vencimiento: nuevaFecha,
+              contador_renovaciones: nuevoContador,
+            }
+          : prev
+      );
+      setFormData((prev) => ({
+        ...prev,
+        fecha_vencimiento: nuevaFecha,
+        nueva_fecha_vencimiento: "",
+        observaciones_renovacion: "",
+      }));
+
+      if (onGetHistorialAction) {
+        const hist = await onGetHistorialAction(tipo, editingItem.id).catch(
+          () => []
+        );
+        setHistorialRenovaciones(
+          (hist || []).filter((h) => Boolean(h.fecha_vencimiento_nueva))
+        );
+      }
 
       setIsModalOpen(false);
       triggerRefresh();
@@ -832,12 +870,18 @@ export function GarantiasModuleView({
     if (editingItem && formData.nueva_fecha_vencimiento && onRenovarAction) {
       setIsSubmitting(true);
       try {
-        await onRenovarAction({
+        const resRenov = await onRenovarAction({
           tipo,
           id: editingItem.id,
           nuevaFechaVencimiento: formData.nueva_fecha_vencimiento,
           observaciones: formData.observaciones_renovacion.trim() || undefined,
         });
+
+        if (resRenov && resRenov.success === false) {
+          setFormError(resRenov.error || "Error al aplicar la renovación.");
+          setIsSubmitting(false);
+          return;
+        }
 
         // Also update any modified details
         const selectedMoneda: MonedaGarantia = isBoleta ? formData.moneda : "UF";
@@ -1930,27 +1974,46 @@ export function GarantiasModuleView({
                         Bitácora Histórica de Renovaciones ({historialRenovaciones.length}):
                       </span>
                       <div className="space-y-1 max-h-24 overflow-y-auto pr-1">
-                        {historialRenovaciones.map((h, i) => (
-                          <div
-                            key={h.id || i}
-                            className="text-[10px] bg-white p-1.5 rounded border border-orange-100 flex items-center justify-between text-slate-700"
-                          >
-                            <span className="font-mono font-bold text-orange-900">
-                              Iteración #{h.nro_renovacion || i + 1}
-                            </span>
-                            <span className="text-slate-500 font-mono">
-                              {formatDateCL(h.fecha_vencimiento_anterior)} →{" "}
-                              <strong className="text-slate-900">
-                                {formatDateCL(h.fecha_vencimiento_nueva)}
-                              </strong>
-                            </span>
-                            {h.observaciones && (
-                              <span className="truncate max-w-[140px] text-slate-500 italic" title={h.observaciones}>
-                                {h.observaciones}
-                              </span>
-                            )}
-                          </div>
-                        ))}
+                        {historialRenovaciones
+                          .filter((h) => Boolean(h.fecha_vencimiento_nueva))
+                          .map((h, i) => {
+                            const hAny = h as unknown as Record<string, unknown>;
+                            const obsText =
+                              h.observaciones ||
+                              (typeof hAny.observacion === "string"
+                                ? hAny.observacion
+                                : "") ||
+                              (typeof hAny.descripcion === "string"
+                                ? hAny.descripcion
+                                : "");
+                            return (
+                              <div
+                                key={h.id || i}
+                                className="text-[10px] bg-white p-1.5 rounded border border-orange-100 flex items-center justify-between gap-2 text-slate-700"
+                              >
+                                <span className="font-mono font-bold text-orange-900 shrink-0">
+                                  Iteración #{h.nro_renovacion || i + 1}
+                                </span>
+                                <span className="text-slate-500 font-mono shrink-0">
+                                  {h.fecha_vencimiento_anterior
+                                    ? formatDateCL(h.fecha_vencimiento_anterior)
+                                    : "Inicial"}{" "}
+                                  →{" "}
+                                  <strong className="text-slate-900">
+                                    {formatDateCL(h.fecha_vencimiento_nueva)}
+                                  </strong>
+                                </span>
+                                {obsText && (
+                                  <span
+                                    className="truncate max-w-[140px] text-slate-500 italic"
+                                    title={obsText}
+                                  >
+                                    {obsText}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
                       </div>
                     </div>
                   )}
