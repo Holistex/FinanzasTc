@@ -6,7 +6,7 @@ import {
   isServerSupabaseConfigured,
 } from "@/lib/supabase/server";
 import { readLocalDb, writeLocalDb } from "@/lib/supabase/local-fallback-db";
-import { assertCanManage, getServerUserSession } from "@/lib/auth/session";
+import { assertCanManage, assertIsAdmin, getServerUserSession } from "@/lib/auth/session";
 import {
   BoletaGarantia,
   PolizaGarantia,
@@ -1039,7 +1039,8 @@ export async function getHistorialRenovacionesAction(
         .select("*")
         .or(`garantia_id.eq.${documentoId},documento_id.eq.${documentoId}`)
         .not("fecha_vencimiento_nueva", "is", null)
-        .order("created_at", { ascending: false });
+        .order("created_at", { ascending: true })
+        .order("id", { ascending: true });
 
       if (!error && data) {
         return (data as HistorialRenovacionGarantia[]).filter((h) =>
@@ -1053,7 +1054,8 @@ export async function getHistorialRenovacionesAction(
         .select("*")
         .eq("documento_id", documentoId)
         .not("fecha_vencimiento_nueva", "is", null)
-        .order("created_at", { ascending: false });
+        .order("created_at", { ascending: true })
+        .order("id", { ascending: true });
 
       if (!fallbackErr && fallbackData) {
         return (fallbackData as HistorialRenovacionGarantia[]).filter((h) =>
@@ -1072,7 +1074,257 @@ export async function getHistorialRenovacionesAction(
       (h) =>
         h.documento_id === documentoId && Boolean(h.fecha_vencimiento_nueva)
     )
-    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    .sort((a, b) => {
+      const cmp = String(a.created_at || "").localeCompare(
+        String(b.created_at || "")
+      );
+      return cmp !== 0 ? cmp : String(a.id || "").localeCompare(String(b.id || ""));
+    });
+}
+
+export async function eliminarIteracionRenovacionAction(input: {
+  iteracionId: string;
+  garantiaId: string;
+  tipoGarantia: "BOLETA" | "POLIZA";
+}): Promise<{
+  success: boolean;
+  error?: string;
+  nuevoContador?: number;
+  nuevaFechaVencimiento?: string | null;
+}> {
+  try {
+    const adminCheck = await assertIsAdmin();
+    if (!adminCheck.authorized) {
+      return {
+        success: false,
+        error:
+          "Acceso denegado: Solo el perfil ADMINISTRADOR puede eliminar iteraciones.",
+      };
+    }
+
+    const iteracionId = String(input.iteracionId || "").trim();
+    const garantiaId = String(input.garantiaId || "").trim();
+    if (!iteracionId || !garantiaId) {
+      return {
+        success: false,
+        error: "Identificadores de iteración o garantía inválidos.",
+      };
+    }
+
+    const tableName =
+      input.tipoGarantia === "BOLETA" ? "boletas_garantias" : "polizas_garantias";
+    const nowIso = new Date().toISOString();
+
+    if (isServerSupabaseConfigured()) {
+      const supabase = await createServerSupabaseClient();
+
+      // Obtener documento actual e iteración a eliminar
+      const [{ data: docActual, error: docErr }, { data: iterActual }] =
+        await Promise.all([
+          supabase
+            .from(tableName)
+            .select("fecha_vencimiento, contador_renovaciones")
+            .eq("id", garantiaId)
+            .maybeSingle(),
+          supabase
+            .from("historial_renovaciones_garantias")
+            .select("*")
+            .eq("id", iteracionId)
+            .maybeSingle(),
+        ]);
+
+      if (docErr) {
+        return {
+          success: false,
+          error: `Error al consultar garantía en Supabase: ${docErr.message}`,
+        };
+      }
+
+      if (docActual) {
+        // Eliminar el registro de historial
+        const { error: delErr } = await supabase
+          .from("historial_renovaciones_garantias")
+          .delete()
+          .eq("id", iteracionId);
+
+        if (delErr) {
+          return {
+            success: false,
+            error: `Error al eliminar iteración en Supabase: ${delErr.message}`,
+          };
+        }
+
+        // Consultar iteraciones restantes ordenadas cronológicamente
+        let iteracionesRestantes: HistorialRenovacionGarantia[] = [];
+        const { data: remOr, error: remOrErr } = await supabase
+          .from("historial_renovaciones_garantias")
+          .select("*")
+          .or(`garantia_id.eq.${garantiaId},documento_id.eq.${garantiaId}`)
+          .not("fecha_vencimiento_nueva", "is", null)
+          .order("created_at", { ascending: true })
+          .order("id", { ascending: true });
+
+        if (!remOrErr && remOr) {
+          iteracionesRestantes = remOr as HistorialRenovacionGarantia[];
+        } else {
+          const { data: remEq } = await supabase
+            .from("historial_renovaciones_garantias")
+            .select("*")
+            .eq("documento_id", garantiaId)
+            .not("fecha_vencimiento_nueva", "is", null)
+            .order("created_at", { ascending: true })
+            .order("id", { ascending: true });
+          if (remEq) iteracionesRestantes = remEq as HistorialRenovacionGarantia[];
+        }
+
+        const nuevoContador = Math.max(
+          0,
+          iteracionesRestantes.length > 0
+            ? iteracionesRestantes.length
+            : Number(docActual.contador_renovaciones || 1) - 1
+        );
+
+        // Determinar si se eliminó la última (más reciente) iteración
+        const ultimaRestante =
+          iteracionesRestantes.length > 0
+            ? iteracionesRestantes[iteracionesRestantes.length - 1]
+            : null;
+        const seEliminoLaUltima =
+          !ultimaRestante ||
+          (iterActual &&
+            String(iterActual.fecha_vencimiento_nueva || "") ===
+              String(docActual.fecha_vencimiento || "")) ||
+          (iterActual &&
+            String(iterActual.created_at || "") >=
+              String(ultimaRestante.created_at || ""));
+
+        let nuevaFechaVencimiento: string | null = null;
+        if (seEliminoLaUltima) {
+          if (ultimaRestante?.fecha_vencimiento_nueva) {
+            nuevaFechaVencimiento = String(ultimaRestante.fecha_vencimiento_nueva);
+          } else if (iterActual?.fecha_vencimiento_anterior) {
+            nuevaFechaVencimiento = String(iterActual.fecha_vencimiento_anterior);
+          }
+        }
+
+        const updPayload: Record<string, unknown> = {
+          contador_renovaciones: nuevoContador,
+          renovaciones_count: nuevoContador,
+          updated_at: nowIso,
+        };
+        if (nuevaFechaVencimiento) {
+          updPayload.fecha_vencimiento = nuevaFechaVencimiento;
+        }
+
+        const { error: updErr } = await supabase
+          .from(tableName)
+          .update(updPayload)
+          .eq("id", garantiaId);
+
+        if (updErr) {
+          delete updPayload.renovaciones_count;
+          const { error: retryErr } = await supabase
+            .from(tableName)
+            .update(updPayload)
+            .eq("id", garantiaId);
+
+          if (retryErr) {
+            return {
+              success: false,
+              error: `Iteración eliminada, pero falló actualizar garantía: ${retryErr.message}`,
+            };
+          }
+        }
+
+        revalidatePath("/gestion-garantias/polizas-garantias");
+        revalidatePath("/gestion-garantias/boletas-garantias");
+        revalidatePath("/gestion-garantias/reportes");
+
+        return {
+          success: true,
+          nuevoContador,
+          nuevaFechaVencimiento:
+            nuevaFechaVencimiento || docActual.fecha_vencimiento || null,
+        };
+      }
+    }
+
+    // Fallback Local DB
+    const db = readLocalDb();
+    if (!db.boletas_garantias) db.boletas_garantias = [];
+    if (!db.polizas_garantias) db.polizas_garantias = [];
+    if (!db.historial_renovaciones_garantias) {
+      db.historial_renovaciones_garantias = [];
+    }
+
+    const list =
+      input.tipoGarantia === "BOLETA" ? db.boletas_garantias : db.polizas_garantias;
+    const idx = list.findIndex((item) => item.id === garantiaId);
+    if (idx === -1) {
+      return { success: false, error: "Garantía no encontrada." };
+    }
+
+    const deletedIter = db.historial_renovaciones_garantias.find(
+      (h) => h.id === iteracionId
+    );
+    db.historial_renovaciones_garantias =
+      db.historial_renovaciones_garantias.filter((h) => h.id !== iteracionId);
+
+    const restantes = db.historial_renovaciones_garantias
+      .filter(
+        (h) => h.documento_id === garantiaId && Boolean(h.fecha_vencimiento_nueva)
+      )
+      .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+
+    const nuevoContador = Math.max(
+      0,
+      restantes.length > 0
+        ? restantes.length
+        : Number(list[idx].contador_renovaciones || 1) - 1
+    );
+
+    const ultimaRestante =
+      restantes.length > 0 ? restantes[restantes.length - 1] : null;
+    const seEliminoLaUltima =
+      !ultimaRestante ||
+      (deletedIter &&
+        deletedIter.fecha_vencimiento_nueva === list[idx].fecha_vencimiento);
+
+    let nuevaFechaVencimiento: string | null = null;
+    if (seEliminoLaUltima) {
+      if (ultimaRestante?.fecha_vencimiento_nueva) {
+        nuevaFechaVencimiento = ultimaRestante.fecha_vencimiento_nueva;
+      } else if (deletedIter?.fecha_vencimiento_anterior) {
+        nuevaFechaVencimiento = deletedIter.fecha_vencimiento_anterior;
+      }
+    }
+
+    list[idx].contador_renovaciones = nuevoContador;
+    if (nuevaFechaVencimiento) {
+      list[idx].fecha_vencimiento = nuevaFechaVencimiento;
+    }
+    list[idx].updated_at = nowIso;
+    writeLocalDb(db);
+
+    revalidatePath("/gestion-garantias/polizas-garantias");
+    revalidatePath("/gestion-garantias/boletas-garantias");
+    revalidatePath("/gestion-garantias/reportes");
+
+    return {
+      success: true,
+      nuevoContador,
+      nuevaFechaVencimiento:
+        nuevaFechaVencimiento || list[idx].fecha_vencimiento || null,
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Error inesperado al eliminar iteración.",
+    };
+  }
 }
 
 // ============================================================================

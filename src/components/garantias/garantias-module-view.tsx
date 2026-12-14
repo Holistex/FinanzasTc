@@ -2,7 +2,12 @@
 
 import React, { useState, useTransition, useMemo, useEffect } from "react";
 import { fetchGarantiasBrowser } from "@/lib/supabaseBrowserData";
-import { fetchAllAuthenticated } from "@/lib/fetchAllAuthenticated";
+import {
+  fetchAllAuthenticated,
+  waitForAuthenticatedSession,
+} from "@/lib/fetchAllAuthenticated";
+import { supabaseBrowser } from "@/lib/supabaseBrowser";
+import { eliminarIteracionRenovacionAction } from "@/actions/garantias.actions";
 import {
   TablePagination,
   GLOBAL_PAGE_SIZE,
@@ -36,6 +41,7 @@ import {
   FileDown,
   Mail,
   Send,
+  Trash2,
 } from "lucide-react";
 import {
   GarantiaItemWithRelations,
@@ -501,6 +507,7 @@ export function GarantiasModuleView({
   const [historialRenovaciones, setHistorialRenovaciones] = useState<HistorialRenovacionGarantia[]>([]);
   const [loadingHistorial, setLoadingHistorial] = useState(false);
   const [isRenovando, setIsRenovando] = useState(false);
+  const [deletingIteracionId, setDeletingIteracionId] = useState<string | null>(null);
 
   // Bitácora de Gestiones Modal State
   const [isGestionesModalOpen, setIsGestionesModalOpen] = useState(false);
@@ -718,11 +725,39 @@ export function GarantiasModuleView({
     setFormError(null);
     setIsModalOpen(true);
 
-    // Fetch renewal history if available
-    if (onGetHistorialAction && item.id) {
+    // Fetch renewal history if available (con respaldo directo JWT si SSR devuelve [])
+    if (item.id) {
       setLoadingHistorial(true);
       try {
-        const hist = await onGetHistorialAction(tipo, item.id);
+        let hist: HistorialRenovacionGarantia[] = [];
+        if (onGetHistorialAction) {
+          hist = await onGetHistorialAction(tipo, item.id);
+        }
+        if (!hist || hist.length === 0) {
+          const session = await waitForAuthenticatedSession();
+          if (session?.access_token) {
+            const { data: browserOr, error: errOr } = await supabaseBrowser
+              .from("historial_renovaciones_garantias")
+              .select("*")
+              .or(`garantia_id.eq.${item.id},documento_id.eq.${item.id}`)
+              .not("fecha_vencimiento_nueva", "is", null)
+              .order("created_at", { ascending: true })
+              .order("id", { ascending: true });
+
+            if (!errOr && browserOr) {
+              hist = browserOr as HistorialRenovacionGarantia[];
+            } else {
+              const { data: browserEq } = await supabaseBrowser
+                .from("historial_renovaciones_garantias")
+                .select("*")
+                .eq("documento_id", item.id)
+                .not("fecha_vencimiento_nueva", "is", null)
+                .order("created_at", { ascending: true })
+                .order("id", { ascending: true });
+              if (browserEq) hist = browserEq as HistorialRenovacionGarantia[];
+            }
+          }
+        }
         setHistorialRenovaciones(
           (hist || []).filter((h) => Boolean(h.fecha_vencimiento_nueva))
         );
@@ -731,6 +766,76 @@ export function GarantiasModuleView({
       } finally {
         setLoadingHistorial(false);
       }
+    }
+  };
+
+  // Eliminar iteración de renovación (exclusivo ADMINISTRADOR)
+  const handleDeleteIteracion = async (iter: HistorialRenovacionGarantia, idx: number) => {
+    if (!isAdmin || !editingItem) return;
+    const confirmed = window.confirm(
+      `¿Está seguro de eliminar la Iteración #${iter.nro_renovacion || idx + 1} (${formatDateCL(iter.fecha_vencimiento_anterior)} → ${formatDateCL(iter.fecha_vencimiento_nueva)})?\n\nEl contador de renovaciones se recalculará automáticamente.`
+    );
+    if (!confirmed) return;
+
+    setDeletingIteracionId(iter.id);
+    setFormError(null);
+    try {
+      const res = await eliminarIteracionRenovacionAction({
+        iteracionId: iter.id,
+        garantiaId: editingItem.id,
+        tipoGarantia: tipo,
+      });
+
+      if (!res.success) {
+        setFormError(
+          res.error || "No fue posible eliminar la iteración de renovación."
+        );
+        return;
+      }
+
+      const nextHistorial = historialRenovaciones.filter((h) => h.id !== iter.id);
+      setHistorialRenovaciones(nextHistorial);
+
+      const nuevoContador =
+        res.nuevoContador !== undefined
+          ? res.nuevoContador
+          : Math.max(0, Number(editingItem.contador_renovaciones || 1) - 1);
+      const nuevaFecha =
+        res.nuevaFechaVencimiento || editingItem.fecha_vencimiento;
+
+      setEditingItem((prev) =>
+        prev
+          ? {
+              ...prev,
+              contador_renovaciones: nuevoContador,
+              fecha_vencimiento: nuevaFecha,
+            }
+          : prev
+      );
+      setFormData((prev) => ({
+        ...prev,
+        fecha_vencimiento: nuevaFecha,
+      }));
+      setLocalData((prev) => ({
+        ...prev,
+        items: prev.items.map((doc) =>
+          doc.id === editingItem.id
+            ? {
+                ...doc,
+                contador_renovaciones: nuevoContador,
+                fecha_vencimiento: nuevaFecha,
+              }
+            : doc
+        ),
+      }));
+
+      triggerRefresh();
+    } catch (err: any) {
+      setFormError(
+        err?.message || "Error inesperado al eliminar la iteración."
+      );
+    } finally {
+      setDeletingIteracionId(null);
     }
   };
 
@@ -1967,54 +2072,90 @@ export function GarantiasModuleView({
                   </div>
 
                   {/* Historial de renovaciones previas */}
-                  {historialRenovaciones.length > 0 && (
+                  {(loadingHistorial || historialRenovaciones.length > 0) && (
                     <div className="pt-2 border-t border-orange-200">
-                      <span className="text-[10px] font-bold text-slate-700 block mb-1 flex items-center gap-1">
+                      <span className="text-[10px] font-bold text-slate-700 mb-1.5 flex items-center gap-1">
                         <History className="h-3 w-3 text-orange-600" />
                         Bitácora Histórica de Renovaciones ({historialRenovaciones.length}):
                       </span>
-                      <div className="space-y-1 max-h-24 overflow-y-auto pr-1">
-                        {historialRenovaciones
-                          .filter((h) => Boolean(h.fecha_vencimiento_nueva))
-                          .map((h, i) => {
-                            const hAny = h as unknown as Record<string, unknown>;
-                            const obsText =
-                              h.observaciones ||
-                              (typeof hAny.observacion === "string"
-                                ? hAny.observacion
-                                : "") ||
-                              (typeof hAny.descripcion === "string"
-                                ? hAny.descripcion
-                                : "");
-                            return (
-                              <div
-                                key={h.id || i}
-                                className="text-[10px] bg-white p-1.5 rounded border border-orange-100 flex items-center justify-between gap-2 text-slate-700"
-                              >
-                                <span className="font-mono font-bold text-orange-900 shrink-0">
-                                  Iteración #{h.nro_renovacion || i + 1}
-                                </span>
-                                <span className="text-slate-500 font-mono shrink-0">
-                                  {h.fecha_vencimiento_anterior
-                                    ? formatDateCL(h.fecha_vencimiento_anterior)
-                                    : "Inicial"}{" "}
-                                  →{" "}
-                                  <strong className="text-slate-900">
-                                    {formatDateCL(h.fecha_vencimiento_nueva)}
-                                  </strong>
-                                </span>
-                                {obsText && (
-                                  <span
-                                    className="truncate max-w-[140px] text-slate-500 italic"
-                                    title={obsText}
-                                  >
-                                    {obsText}
-                                  </span>
-                                )}
-                              </div>
-                            );
-                          })}
-                      </div>
+                      {loadingHistorial ? (
+                        <div className="flex items-center gap-1.5 text-[11px] text-slate-500 py-1.5">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-orange-600" />
+                          <span>Cargando iteraciones previas...</span>
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                          {historialRenovaciones
+                            .filter((h) => Boolean(h.fecha_vencimiento_nueva))
+                            .map((h, i) => {
+                              const hAny = h as unknown as Record<string, unknown>;
+                              const obsText =
+                                h.observaciones ||
+                                (typeof hAny.observacion === "string"
+                                  ? hAny.observacion
+                                  : "") ||
+                                (typeof hAny.descripcion === "string"
+                                  ? hAny.descripcion
+                                  : "");
+                              const usuarioReg =
+                                typeof hAny.usuario_nombre === "string"
+                                  ? hAny.usuario_nombre
+                                  : "";
+                              const isDeletingThis = deletingIteracionId === h.id;
+                              return (
+                                <div
+                                  key={h.id || i}
+                                  className="text-[10px] bg-white p-2 rounded-lg border border-orange-100 flex items-center justify-between gap-2 text-slate-700 shadow-2xs"
+                                >
+                                  <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                                    <span className="font-mono font-bold text-orange-900 shrink-0 bg-orange-50 border border-orange-200 px-1.5 py-0.5 rounded">
+                                      Iteración #{h.nro_renovacion || i + 1}
+                                    </span>
+                                    <span className="text-slate-600 font-mono shrink-0">
+                                      {h.fecha_vencimiento_anterior
+                                        ? formatDateCL(h.fecha_vencimiento_anterior)
+                                        : "Inicial"}{" "}
+                                      →{" "}
+                                      <strong className="text-slate-900">
+                                        {formatDateCL(h.fecha_vencimiento_nueva)}
+                                      </strong>
+                                    </span>
+                                    {obsText && (
+                                      <span
+                                        className="truncate max-w-[180px] text-slate-500 italic"
+                                        title={obsText}
+                                      >
+                                        {obsText}
+                                      </span>
+                                    )}
+                                    {(usuarioReg || h.created_at) && (
+                                      <span className="text-[9px] text-slate-400 shrink-0">
+                                        {usuarioReg ? `${usuarioReg} · ` : ""}
+                                        {h.created_at ? formatDateCL(h.created_at) : ""}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {isAdmin && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteIteracion(h, i)}
+                                      disabled={Boolean(deletingIteracionId)}
+                                      title="Eliminar iteración"
+                                      className="p-1 rounded text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition-colors shrink-0 disabled:opacity-40"
+                                    >
+                                      {isDeletingThis ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                      ) : (
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      )}
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
