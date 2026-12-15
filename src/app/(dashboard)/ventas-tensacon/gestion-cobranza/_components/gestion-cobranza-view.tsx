@@ -366,11 +366,18 @@ export function GestionCobranzaView({
     );
   };
 
-  const perfilNombre = String(currentUser?.perfil || "").trim().toUpperCase();
-  const esPerfilComercial = perfilNombre.includes("COMERCIAL");
+  const perfilNormalizado = String(currentUser?.perfil || "")
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, " ");
+  const esComercial2 =
+    perfilNormalizado === "COMERCIAL 2" || perfilNormalizado === "COMERCIAL_2";
+  const esComercialRestringidoPorON =
+    perfilNormalizado.includes("COMERCIAL") && !esComercial2;
   const soloVistaCliente =
-    esPerfilComercial ||
-    (Array.isArray(allowedTabs) &&
+    esComercialRestringidoPorON ||
+    (!esComercial2 &&
+      Array.isArray(allowedTabs) &&
       allowedTabs.length === 1 &&
       allowedTabs[0] === "cobranza_cliente");
 

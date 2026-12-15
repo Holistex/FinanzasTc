@@ -54,7 +54,13 @@ export default async function GestionCobranzaPage() {
           correo:
             String(rawSession?.correo || rawSession?.email || "").trim() ||
             undefined,
-          perfil: session?.perfil,
+          perfil:
+            String(
+              rawSession?.tipo_perfil ||
+                session?.perfil ||
+                rawSession?.role ||
+                ""
+            ).trim() || undefined,
         }}
         canManage={canManage}
         allowedTabs={allowedTabs}

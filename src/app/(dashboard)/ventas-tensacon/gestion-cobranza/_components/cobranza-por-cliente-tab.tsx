@@ -64,9 +64,14 @@ export function CobranzaPorClienteTab({
   const [filterComercial, setFilterComercial] = useState<string>("TODOS");
   const [currentPage, setCurrentPage] = useState(1);
 
-  const esPerfilComercial = (currentUser?.perfil || "")
+  const perfilNormalizado = String(currentUser?.perfil || "")
+    .trim()
     .toUpperCase()
-    .includes("COMERCIAL");
+    .replace(/\s+/g, " ");
+  const esComercial2 =
+    perfilNormalizado === "COMERCIAL 2" || perfilNormalizado === "COMERCIAL_2";
+  const esComercialRestringidoPorON =
+    perfilNormalizado.includes("COMERCIAL") && !esComercial2;
 
   const onInfoMap = useMemo(() => {
     const map = new Map<string, MantenedorON>();
@@ -78,7 +83,7 @@ export function CobranzaPorClienteTab({
   }, [onCatalog]);
 
   const misCodigosOn = useMemo(() => {
-    if (!esPerfilComercial) return [];
+    if (!esComercialRestringidoPorON) return [];
     const uid = currentUser?.id?.trim();
     const uUser = currentUser?.usuario?.trim().toLowerCase();
     const uMail = currentUser?.correo?.trim().toLowerCase();
@@ -103,7 +108,7 @@ export function CobranzaPorClienteTab({
     return Array.from(codes).sort((a, b) =>
       a.localeCompare(b, "es", { numeric: true })
     );
-  }, [esPerfilComercial, onCatalog, currentUser]);
+  }, [esComercialRestringidoPorON, onCatalog, currentUser]);
 
   const misCodigosOnSet = useMemo(() => new Set(misCodigosOn), [misCodigosOn]);
 
@@ -139,9 +144,9 @@ export function CobranzaPorClienteTab({
         const saldo = f.deuda_cliente ?? f.monto_neto_saldo ?? 0;
         if (saldo <= 0) return false;
 
-        // Filtro estricto por ON asignadas cuando el perfil es Comercial
+        // Filtro estricto por ON asignadas cuando el perfil es Comercial restringido (excluye COMERCIAL 2)
         const onCode = normalizeOnCode(f.on_proyecto);
-        if (esPerfilComercial) {
+        if (esComercialRestringidoPorON) {
           if (!onCode || !misCodigosOnSet.has(onCode)) return false;
         } else if (filterComercial !== "TODOS") {
           const onMeta = onCode ? onInfoMap.get(onCode) : undefined;
@@ -183,7 +188,7 @@ export function CobranzaPorClienteTab({
         };
       })
       .sort((a, b) => a.diasRestantes - b.diasRestantes); // Las más vencidas primero
-  }, [facturas, esPerfilComercial, misCodigosOnSet, filterComercial, onInfoMap]);
+  }, [facturas, esComercialRestringidoPorON, misCodigosOnSet, filterComercial, onInfoMap]);
 
   // 2. Extraer lista consolidada de clientes con cartera crítica
   const clientesConCarteraCritica = useMemo(() => {
@@ -436,8 +441,8 @@ export function CobranzaPorClienteTab({
             </select>
           </div>
 
-          {/* Filtro por Comercial (solo perfiles globales/admin) */}
-          {!esPerfilComercial && (
+          {/* Filtro por Comercial (perfiles globales/admin y COMERCIAL 2) */}
+          {!esComercialRestringidoPorON && (
             <div className="min-w-[170px]">
               <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
                 Comercial a Cargo:
