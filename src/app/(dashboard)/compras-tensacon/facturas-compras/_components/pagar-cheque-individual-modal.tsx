@@ -105,17 +105,28 @@ export function PagarChequeIndividualModal({
             .map((r) => String((r as Record<string, unknown>).id));
         }
 
-        // Paso A (Atómico): Verificar duplicado e insertar PRIMERO en pagos_facturas_compras con modalidad: "CHEQUE"
-        const compRef = `Cheque #${cheque.numeroCheque} (${cheque.bancoEmisor})`;
-        const { data: dupRows } = await supabaseBrowser
-          .from("pagos_facturas_compras")
-          .select("id")
-          .eq("comprobante_ref", compRef)
-          .limit(1);
+        // Paso A (Atómico): Verificar si ya existe un pago en pagos_facturas_compras para este cheque
+        const numChequeClean = String(cheque.numeroCheque).trim();
+        const compRef = `Cheque #${numChequeClean} (${cheque.bancoEmisor})`;
 
-        if (dupRows && dupRows.length > 0) {
-          setErrorMsg(`Ya existe un pago registrado para ${compRef}.`);
-          return;
+        let dupRows: Array<Record<string, unknown>> | null = null;
+        const dupByOr = await supabaseBrowser
+          .from("pagos_facturas_compras")
+          .select("*")
+          .or(`comprobante_ref.eq.${compRef},numero_cheque.eq.${numChequeClean}`)
+          .limit(5);
+
+        if (!dupByOr.error && dupByOr.data) {
+          dupRows = dupByOr.data as Array<Record<string, unknown>>;
+        } else {
+          const dupByRef = await supabaseBrowser
+            .from("pagos_facturas_compras")
+            .select("*")
+            .eq("comprobante_ref", compRef)
+            .limit(5);
+          if (dupByRef.data) {
+            dupRows = dupByRef.data as Array<Record<string, unknown>>;
+          }
         }
 
         const foliosLista = cheque.facturas.map((f) => f.folio);
@@ -133,7 +144,109 @@ export function PagarChequeIndividualModal({
             : cheque.razonSocialProveedor;
         const obsFinal =
           observacion.trim() ||
-          `Cheque #${cheque.numeroCheque} cobrado — ${cheque.facturas.length} factura(s): FAC #${foliosLista.join(", #")}`;
+          `Cheque #${numChequeClean} cobrado — ${cheque.facturas.length} factura(s): FAC #${foliosLista.join(", #")}`;
+
+        let skipInsertPago = false;
+        if (dupRows && dupRows.length > 0) {
+          // Bloquear únicamente si NO quedan tramos activos por cerrar para este cheque
+          if (effectiveChequeIds.length === 0 && cheque.facturas.length === 0) {
+            setErrorMsg(`Ya existe un pago registrado para ${compRef}.`);
+            return;
+          }
+
+          const existingPago = dupRows[0];
+          const existingFacIds = new Set<string>(
+            [
+              existingPago.factura_id,
+              ...(Array.isArray(existingPago.facturas_ids)
+                ? existingPago.facturas_ids
+                : []),
+            ]
+              .filter(Boolean)
+              .map(String)
+          );
+          const existingFolios = new Set<string>(
+            String(existingPago.folios_asociados || "")
+              .split(",")
+              .map((s) => s.trim().replace(/^#/, ""))
+              .filter(Boolean)
+          );
+          const obsMatch = String(existingPago.observacion || "").match(/#\d+/g);
+          if (obsMatch) {
+            for (const m of obsMatch) existingFolios.add(m.replace("#", ""));
+          }
+
+          const nuevasFacturas = cheque.facturas.filter(
+            (f) => !existingFacIds.has(f.id) && !existingFolios.has(String(f.folio))
+          );
+
+          if (nuevasFacturas.length === 0) {
+            // Caso 1a: Tramo rezagado ya incluido en el pago histórico -> cerrar tramo y factura sin duplicar pago
+            skipInsertPago = true;
+          } else {
+            // Caso 1b: Ampliación posterior del mismo folio de cheque -> actualizar pago histórico existente
+            const montoNuevo = nuevasFacturas.reduce((s, f) => s + f.montoTotal, 0);
+            const capNuevo = nuevasFacturas.reduce((s, f) => s + f.montoCapital, 0);
+            const intNuevo = nuevasFacturas.reduce((s, f) => s + f.montoInteres, 0);
+
+            const mergedIds = Array.from(
+              new Set([...Array.from(existingFacIds), ...cheque.facturas.map((f) => f.id)])
+            );
+            const mergedFolios = Array.from(
+              new Set([
+                ...Array.from(existingFolios),
+                ...foliosLista.map((f) => String(f)),
+              ])
+            );
+            const prevDetalle = Array.isArray(existingPago.facturas_detalle)
+              ? (existingPago.facturas_detalle as Array<Record<string, unknown>>)
+              : [];
+            const mergedDetalle = [
+              ...prevDetalle,
+              ...nuevasFacturas.map((f) => ({
+                folio: f.folio,
+                factura_id: f.id,
+                monto_capital: f.montoCapital,
+                monto_interes: f.montoInteres,
+                monto_total: f.montoTotal,
+              })),
+            ];
+
+            const updPagoFull: Record<string, unknown> = {
+              facturas_ids: mergedIds,
+              folios_asociados: mergedFolios.join(", "),
+              facturas_detalle: mergedDetalle,
+              monto_pago: Math.round(Number(existingPago.monto_pago || 0)) + montoNuevo,
+              monto_capital:
+                Math.round(Number(existingPago.monto_capital || 0)) + capNuevo,
+              monto_interes:
+                Math.round(Number(existingPago.monto_interes || 0)) + intNuevo,
+              observacion: `Cheque #${numChequeClean} cobrado — ${mergedFolios.length} factura(s): FAC #${mergedFolios.join(", #")}`,
+            };
+
+            const { error: updPagoErr } = await supabaseBrowser
+              .from("pagos_facturas_compras")
+              .update(updPagoFull)
+              .eq("id", String(existingPago.id));
+
+            if (updPagoErr) {
+              const { error: updMinErr } = await supabaseBrowser
+                .from("pagos_facturas_compras")
+                .update({
+                  monto_pago: updPagoFull.monto_pago,
+                  observacion: updPagoFull.observacion,
+                })
+                .eq("id", String(existingPago.id));
+              if (updMinErr) {
+                setErrorMsg(
+                  `No se pudo actualizar el pago histórico existente: ${updMinErr.message}`
+                );
+                return;
+              }
+            }
+            skipInsertPago = true;
+          }
+        }
 
         const pagoPayloadFull: Record<string, unknown> = {
           id: crypto.randomUUID(),
@@ -157,6 +270,7 @@ export function PagarChequeIndividualModal({
         };
 
         let pagoErrMsg: string | null = null;
+        if (!skipInsertPago) {
         const { error: errPago1 } = await supabaseBrowser
           .from("pagos_facturas_compras")
           .insert(pagoPayloadFull);
@@ -199,6 +313,7 @@ export function PagarChequeIndividualModal({
               pagoErrMsg = retryMin.error.message;
             }
           }
+        }
         }
 
         if (pagoErrMsg) {
