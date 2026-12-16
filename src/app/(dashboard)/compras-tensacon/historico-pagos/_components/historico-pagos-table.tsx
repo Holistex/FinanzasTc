@@ -124,6 +124,74 @@ export function HistoricoPagosTable({
     setCurrentPage(1);
   }, [searchTerm, fechaDesde, fechaHasta, selectedModalidad, sortField, sortAsc]);
 
+  // Deduplicación defensiva en memoria para pagos de modalidad CHEQUE (evitar duplicados históricos)
+  const dedupedData = useMemo(() => {
+    const extractChequeNum = (p: PagoCompraHistorico): string => {
+      if (p.numero_cheque && String(p.numero_cheque).trim()) {
+        return String(p.numero_cheque).trim();
+      }
+      const ref = String(p.comprobante_ref || "");
+      const mHash = ref.match(/Cheque\s*#([A-Za-z0-9-]+)/i);
+      if (mHash) return mHash[1].trim();
+      const mChk = ref.match(/CHK-([A-Za-z0-9-]+)/i);
+      if (mChk) return mChk[1].trim();
+      return "";
+    };
+
+    const isConsolidatedCheque = (p: PagoCompraHistorico): boolean => {
+      const obs = String(p.observacion || "").toLowerCase();
+      return (
+        obs.includes("cobrado") ||
+        (Array.isArray(p.facturas_ids) && p.facturas_ids.length > 1) ||
+        (Array.isArray(p.facturas_detalle) && p.facturas_detalle.length > 1) ||
+        String(p.folios_asociados || "").includes(",")
+      );
+    };
+
+    const consolidatedChequeNums = new Set<string>();
+    for (const p of data) {
+      const mod = String(
+        p.modalidad_pago || (p as unknown as Record<string, unknown>).modalidad || ""
+      )
+        .trim()
+        .toUpperCase();
+      if (mod !== "CHEQUE") continue;
+      const num = extractChequeNum(p);
+      if (num && isConsolidatedCheque(p)) {
+        consolidatedChequeNums.add(num.toUpperCase());
+      }
+    }
+
+    const seenKeys = new Set<string>();
+    return data.filter((p) => {
+      const mod = String(
+        p.modalidad_pago || (p as unknown as Record<string, unknown>).modalidad || ""
+      )
+        .trim()
+        .toUpperCase();
+      if (mod !== "CHEQUE") return true;
+
+      const num = extractChequeNum(p).toUpperCase();
+      if (!num) return true;
+
+      const isConsolidated = isConsolidatedCheque(p);
+      const isLooseLegacyRef =
+        String(p.comprobante_ref || "").toUpperCase().includes("CHK-") &&
+        !isConsolidated;
+
+      // Si existe registro consolidado para ese cheque, ignorar filas sueltas redundantes
+      if (consolidatedChequeNums.has(num) && (!isConsolidated || isLooseLegacyRef)) {
+        return false;
+      }
+
+      const foliosKey = String(p.folios_asociados || p.folio || "").trim();
+      const dedupKey = `${num}__${foliosKey}__${Math.round(Number(p.monto_pagado || 0))}`;
+      if (seenKeys.has(dedupKey)) return false;
+      seenKeys.add(dedupKey);
+      return true;
+    });
+  }, [data]);
+
   // Recálculo dinámico de los 6 KPIs por modalidad excluyendo COMPRA TC de PAGOS DIRECTOS
   const computedKpis = useMemo(() => {
     let totalPagado = 0;
@@ -138,7 +206,7 @@ export function HistoricoPagosTable({
     let cantidadFactoring = 0;
     let cantidadConfirming = 0;
 
-    for (const p of data) {
+    for (const p of dedupedData) {
       const m = Number(p.monto_pagado || 0);
       totalPagado += m;
       const mod = String(
@@ -174,7 +242,7 @@ export function HistoricoPagosTable({
 
     return {
       totalPagado,
-      cantidadTotal: data.length,
+      cantidadTotal: dedupedData.length,
       totalDirecto,
       totalCompraTC,
       totalCheque,
@@ -186,11 +254,11 @@ export function HistoricoPagosTable({
       cantidadFactoring,
       cantidadConfirming,
     };
-  }, [data]);
+  }, [dedupedData]);
 
   // Filtrado
   const filteredData = useMemo(() => {
-    return data.filter((item) => {
+    return dedupedData.filter((item) => {
       const modItem = String(
         item.modalidad_pago || (item as unknown as Record<string, unknown>).modalidad || ""
       )

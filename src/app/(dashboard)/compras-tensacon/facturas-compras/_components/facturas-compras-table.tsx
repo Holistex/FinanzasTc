@@ -911,9 +911,13 @@ export function FacturasComprasTable({
         ];
         const esCheque = mods.some((v) => v?.toUpperCase() === "CHEQUE");
         const saldo = getSaldoPendienteFactura(f);
+        const hasCobradoCheque = (f.cheques || []).some(
+          (c) => String(c.estado || "").trim().toUpperCase() === "COBRADO"
+        );
         if (
           esCheque &&
           saldo > 0 &&
+          !hasCobradoCheque &&
           String(f.estado || "").trim().toUpperCase() !== "PAGADA"
         ) {
           const nro = String(f.numero_cheque || f.folio).trim();
@@ -2903,8 +2907,31 @@ export function FacturasComprasTable({
       <PagarChequeIndividualModal
         isOpen={Boolean(selectedChequeForPago)}
         onClose={() => setSelectedChequeForPago(null)}
-        onSuccess={() => {
+        onSuccess={(info) => {
           setSelectedChequeForPago(null);
+          if (info?.numeroCheque) {
+            const paidFolio = String(info.numeroCheque).trim();
+            const saldadasSet = new Set(info.facturasSaldadasIds || []);
+            setData((prev) =>
+              prev.map((fac) => {
+                const updatedCheques = (fac.cheques || []).map((c) =>
+                  String(c.numero_cheque || "").trim() === paidFolio
+                    ? { ...c, estado: "COBRADO" as const }
+                    : c
+                );
+                if (saldadasSet.has(fac.id)) {
+                  return {
+                    ...fac,
+                    estado: "PAGADA",
+                    monto_saldo: 0,
+                    saldo_pendiente: 0,
+                    cheques: updatedCheques,
+                  };
+                }
+                return { ...fac, cheques: updatedCheques };
+              })
+            );
+          }
           setCanjeSuccessToast("Pago de cheque registrado exitosamente");
           handleRefresh();
           router.refresh();

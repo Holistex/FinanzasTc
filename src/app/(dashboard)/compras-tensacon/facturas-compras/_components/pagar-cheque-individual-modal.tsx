@@ -45,7 +45,7 @@ export interface ChequeConsolidadoItem {
 interface PagarChequeIndividualModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: () => void;
+  onSuccess: (info?: { numeroCheque: string; facturasSaldadasIds: string[] }) => void;
   cheque: ChequeConsolidadoItem | null;
 }
 
@@ -108,16 +108,194 @@ export function PagarChequeIndividualModal({
             .map((r) => String((r as Record<string, unknown>).id));
         }
 
-        // Paso A (Atómico): Verificar si ya existe un pago en pagos_facturas_compras para este cheque
-        const numChequeClean = String(cheque.numeroCheque).trim();
+        const numChequeClean = String(cheque.numeroCheque || "").trim();
         const compRef = `Cheque #${numChequeClean} (${cheque.bancoEmisor})`;
 
+        // Paso 1: Actualizar cheques_compras ANTES de insertar en pagos_facturas_compras (columnas seguras)
+        if (numChequeClean) {
+          const { error: errChkNum } = await supabaseBrowser
+            .from("cheques_compras")
+            .update({
+              estado: "COBRADO",
+              fecha_pago_real: fechaPagoReal,
+            })
+            .eq("numero_cheque", numChequeClean)
+            .in("estado", ["EMITIDO", "PENDIENTE"]);
+
+          if (errChkNum) {
+            const retryChkNum = await supabaseBrowser
+              .from("cheques_compras")
+              .update({ estado: "COBRADO" })
+              .eq("numero_cheque", numChequeClean)
+              .in("estado", ["EMITIDO", "PENDIENTE"]);
+            if (retryChkNum.error) {
+              setErrorMsg(
+                `No se pudo actualizar el cheque #${numChequeClean} en cheques_compras: ${retryChkNum.error.message}`
+              );
+              return;
+            }
+          }
+        }
+
+        if (effectiveChequeIds.length > 0) {
+          const { error: errChk } = await supabaseBrowser
+            .from("cheques_compras")
+            .update({
+              estado: "COBRADO",
+              fecha_pago_real: fechaPagoReal,
+            })
+            .in("id", effectiveChequeIds);
+
+          if (errChk) {
+            const retryChk = await supabaseBrowser
+              .from("cheques_compras")
+              .update({ estado: "COBRADO" })
+              .in("id", effectiveChequeIds);
+            if (retryChk.error) {
+              setErrorMsg(
+                `No se pudo actualizar los tramos del cheque: ${retryChk.error.message}`
+              );
+              return;
+            }
+          }
+        }
+
+        // Paso 2: Actualizar facturas asociadas en facturas_compras ANTES de insertar en pagos_facturas_compras
+        const facturasSaldadasIds: string[] = [];
+        for (const fac of cheque.facturas) {
+          const { data: remRows } = await supabaseBrowser
+            .from("cheques_compras")
+            .select("id, monto_capital, monto_cheque, fecha_vencimiento, estado, numero_cheque")
+            .eq("factura_id", fac.id)
+            .in("estado", ["EMITIDO", "PENDIENTE"]);
+
+          const remaining = (remRows || []).filter(
+            (r) =>
+              String((r as Record<string, unknown>).numero_cheque || "").trim() !==
+              numChequeClean
+          );
+
+          if (remaining.length === 0) {
+            facturasSaldadasIds.push(fac.id);
+            const fullUpd: Record<string, unknown> = {
+              estado: "PAGADA",
+              saldo_pendiente: 0,
+              monto_saldo: 0,
+              fecha_pago_real: fechaPagoReal,
+              updated_at: nowIso,
+            };
+            const { error: errFac } = await supabaseBrowser
+              .from("facturas_compras")
+              .update(fullUpd)
+              .eq("id", fac.id);
+            if (errFac) {
+              delete fullUpd.saldo_pendiente;
+              delete fullUpd.fecha_pago_real;
+              const { error: errFac2 } = await supabaseBrowser
+                .from("facturas_compras")
+                .update(fullUpd)
+                .eq("id", fac.id);
+              if (errFac2) {
+                const { error: errFacMin } = await supabaseBrowser
+                  .from("facturas_compras")
+                  .update({
+                    estado: "PAGADA",
+                    monto_saldo: 0,
+                    updated_at: nowIso,
+                  })
+                  .eq("id", fac.id);
+                if (errFacMin) {
+                  setErrorMsg(
+                    `No se pudo actualizar la factura #${fac.folio} a PAGADA: ${errFacMin.message}`
+                  );
+                  return;
+                }
+              }
+            }
+          } else {
+            const nextFecha = remaining
+              .map((r) => String((r as Record<string, unknown>).fecha_vencimiento || ""))
+              .filter(Boolean)
+              .sort()[0];
+            const saldoRestante = remaining.reduce(
+              (s, r) =>
+                s +
+                Math.round(
+                  Number(
+                    (r as Record<string, unknown>).monto_capital ??
+                      (r as Record<string, unknown>).monto_cheque ??
+                      0
+                  )
+                ),
+              0
+            );
+            const partUpd: Record<string, unknown> = {
+              estado: "CHEQUE",
+              saldo_pendiente: saldoRestante,
+              monto_saldo: saldoRestante,
+              updated_at: nowIso,
+            };
+            if (nextFecha) {
+              partUpd.fecha_vencimiento_cheque = nextFecha;
+              partUpd.fecha_vencimiento = nextFecha;
+            }
+            const { error: errPart } = await supabaseBrowser
+              .from("facturas_compras")
+              .update(partUpd)
+              .eq("id", fac.id);
+            if (errPart) {
+              delete partUpd.saldo_pendiente;
+              const { error: errPart2 } = await supabaseBrowser
+                .from("facturas_compras")
+                .update(partUpd)
+                .eq("id", fac.id);
+              if (errPart2) {
+                setErrorMsg(
+                  `No se pudo actualizar saldo restante de factura #${fac.folio}: ${errPart2.message}`
+                );
+                return;
+              }
+            }
+          }
+        }
+
+        // Seguridad adicional contra registros legacy sin vínculo en cheques_compras
+        if (numChequeClean) {
+          const { error: errLegacy } = await supabaseBrowser
+            .from("facturas_compras")
+            .update({
+              estado: "PAGADA",
+              saldo_pendiente: 0,
+              monto_saldo: 0,
+              fecha_pago_real: fechaPagoReal,
+              updated_at: nowIso,
+            })
+            .eq("numero_cheque", numChequeClean)
+            .neq("estado", "PAGADA");
+
+          if (errLegacy) {
+            await supabaseBrowser
+              .from("facturas_compras")
+              .update({
+                estado: "PAGADA",
+                monto_saldo: 0,
+                updated_at: nowIso,
+              })
+              .eq("numero_cheque", numChequeClean)
+              .neq("estado", "PAGADA");
+          }
+        }
+
+        // Paso 3: Inserción Idempotente (Anti-Duplicados) en pagos_facturas_compras
         let dupRows: Array<Record<string, unknown>> | null = null;
         const dupByOr = await supabaseBrowser
           .from("pagos_facturas_compras")
           .select("*")
-          .or(`comprobante_ref.eq.${compRef},numero_cheque.eq.${numChequeClean}`)
-          .limit(5);
+          .eq("modalidad", "CHEQUE")
+          .or(
+            `numero_cheque.eq.${numChequeClean},comprobante_ref.ilike.%#${numChequeClean}%,comprobante_ref.ilike.%CHK-${numChequeClean}%`
+          )
+          .limit(10);
 
         if (!dupByOr.error && dupByOr.data) {
           dupRows = dupByOr.data as Array<Record<string, unknown>>;
@@ -126,7 +304,7 @@ export function PagarChequeIndividualModal({
             .from("pagos_facturas_compras")
             .select("*")
             .eq("comprobante_ref", compRef)
-            .limit(5);
+            .limit(10);
           if (dupByRef.data) {
             dupRows = dupByRef.data as Array<Record<string, unknown>>;
           }
@@ -151,12 +329,6 @@ export function PagarChequeIndividualModal({
 
         let skipInsertPago = false;
         if (dupRows && dupRows.length > 0) {
-          // Bloquear únicamente si NO quedan tramos activos por cerrar para este cheque
-          if (effectiveChequeIds.length === 0 && cheque.facturas.length === 0) {
-            setErrorMsg(`Ya existe un pago registrado para ${compRef}.`);
-            return;
-          }
-
           const existingPago = dupRows[0];
           const existingFacIds = new Set<string>(
             [
@@ -184,10 +356,8 @@ export function PagarChequeIndividualModal({
           );
 
           if (nuevasFacturas.length === 0) {
-            // Caso 1a: Tramo rezagado ya incluido en el pago histórico -> cerrar tramo y factura sin duplicar pago
             skipInsertPago = true;
           } else {
-            // Caso 1b: Ampliación posterior del mismo folio de cheque -> actualizar pago histórico existente
             const montoNuevo = nuevasFacturas.reduce((s, f) => s + f.montoTotal, 0);
             const capNuevo = nuevasFacturas.reduce((s, f) => s + f.montoCapital, 0);
             const intNuevo = nuevasFacturas.reduce((s, f) => s + f.montoInteres, 0);
@@ -262,7 +432,7 @@ export function PagarChequeIndividualModal({
           monto_interes: cheque.montoInteres,
           fecha_pago: fechaPagoReal,
           modalidad: "CHEQUE",
-          numero_cheque: cheque.numeroCheque,
+          numero_cheque: numChequeClean,
           banco_emisor: cheque.bancoEmisor,
           beneficiario_pago: beneficiarioPago,
           comprobante_ref: compRef,
@@ -274,49 +444,49 @@ export function PagarChequeIndividualModal({
 
         let pagoErrMsg: string | null = null;
         if (!skipInsertPago) {
-        const { error: errPago1 } = await supabaseBrowser
-          .from("pagos_facturas_compras")
-          .insert(pagoPayloadFull);
-
-        if (errPago1) {
-          const pagoCompat: Record<string, unknown> = {
-            id: pagoPayloadFull.id,
-            factura_id: cheque.primaryFacturaId,
-            monto_pago: cheque.montoTotal,
-            monto_capital: cheque.montoCapital,
-            monto_interes: cheque.montoInteres,
-            fecha_pago: fechaPagoReal,
-            modalidad: "CHEQUE",
-            numero_cheque: cheque.numeroCheque,
-            banco_emisor: cheque.bancoEmisor,
-            beneficiario_pago: beneficiarioPago,
-            comprobante_ref: compRef,
-            observacion: obsFinal,
-            pagado_por: usuarioNombre,
-            created_at: nowIso,
-          };
-          const retryPago1 = await supabaseBrowser
+          const { error: errPago1 } = await supabaseBrowser
             .from("pagos_facturas_compras")
-            .insert(pagoCompat);
-          if (retryPago1.error) {
-            const pagoMinimal = {
+            .insert(pagoPayloadFull);
+
+          if (errPago1) {
+            const pagoCompat: Record<string, unknown> = {
               id: pagoPayloadFull.id,
               factura_id: cheque.primaryFacturaId,
               monto_pago: cheque.montoTotal,
+              monto_capital: cheque.montoCapital,
+              monto_interes: cheque.montoInteres,
               fecha_pago: fechaPagoReal,
               modalidad: "CHEQUE",
+              numero_cheque: numChequeClean,
+              banco_emisor: cheque.bancoEmisor,
+              beneficiario_pago: beneficiarioPago,
               comprobante_ref: compRef,
               observacion: obsFinal,
+              pagado_por: usuarioNombre,
               created_at: nowIso,
             };
-            const retryMin = await supabaseBrowser
+            const retryPago1 = await supabaseBrowser
               .from("pagos_facturas_compras")
-              .insert(pagoMinimal);
-            if (retryMin.error) {
-              pagoErrMsg = retryMin.error.message;
+              .insert(pagoCompat);
+            if (retryPago1.error) {
+              const pagoMinimal = {
+                id: pagoPayloadFull.id,
+                factura_id: cheque.primaryFacturaId,
+                monto_pago: cheque.montoTotal,
+                fecha_pago: fechaPagoReal,
+                modalidad: "CHEQUE",
+                comprobante_ref: compRef,
+                observacion: obsFinal,
+                created_at: nowIso,
+              };
+              const retryMin = await supabaseBrowser
+                .from("pagos_facturas_compras")
+                .insert(pagoMinimal);
+              if (retryMin.error) {
+                pagoErrMsg = retryMin.error.message;
+              }
             }
           }
-        }
         }
 
         if (pagoErrMsg) {
@@ -324,159 +494,8 @@ export function PagarChequeIndividualModal({
           return;
         }
 
-        // Paso B: Solo si pagos_facturas_compras fue exitoso, marcar tramos en cheques_compras como COBRADO (por ID y por numero_cheque)
-        if (effectiveChequeIds.length > 0) {
-          const { error: errChk } = await supabaseBrowser
-            .from("cheques_compras")
-            .update({
-              estado: "COBRADO",
-              fecha_pago_real: fechaPagoReal,
-              pagado_por: usuarioNombre,
-              updated_at: nowIso,
-            })
-            .in("id", effectiveChequeIds);
-
-          if (errChk) {
-            const retryChk = await supabaseBrowser
-              .from("cheques_compras")
-              .update({
-                estado: "COBRADO",
-                updated_at: nowIso,
-              })
-              .in("id", effectiveChequeIds);
-            if (retryChk.error) {
-              setErrorMsg(`Pago registrado, pero falló actualizar cheque: ${retryChk.error.message}`);
-              return;
-            }
-          }
-        }
-
-        if (numChequeClean) {
-          const { error: errChkNum } = await supabaseBrowser
-            .from("cheques_compras")
-            .update({
-              estado: "COBRADO",
-              fecha_pago_real: fechaPagoReal,
-              pagado_por: usuarioNombre,
-              updated_at: nowIso,
-            })
-            .eq("numero_cheque", numChequeClean)
-            .in("estado", ["EMITIDO", "PENDIENTE"]);
-
-          if (errChkNum) {
-            const retryChkNum = await supabaseBrowser
-              .from("cheques_compras")
-              .update({
-                estado: "COBRADO",
-                updated_at: nowIso,
-              })
-              .eq("numero_cheque", numChequeClean)
-              .in("estado", ["EMITIDO", "PENDIENTE"]);
-            if (retryChkNum.error) {
-              setErrorMsg(`Pago registrado, pero falló actualizar tramos por folio #${numChequeClean}: ${retryChkNum.error.message}`);
-              return;
-            }
-          }
-        }
-
-        // Paso C: Evaluar cada factura involucrada
-        const chequeIdsSet = new Set(effectiveChequeIds);
-        for (const fac of cheque.facturas) {
-          const { data: remRows } = await supabaseBrowser
-            .from("cheques_compras")
-            .select("id, monto_capital, monto_cheque, fecha_vencimiento, estado")
-            .eq("factura_id", fac.id)
-            .in("estado", ["EMITIDO", "PENDIENTE"]);
-
-          const remaining = (remRows || []).filter(
-            (r) => !chequeIdsSet.has(String((r as Record<string, unknown>).id))
-          );
-
-          if (remaining.length === 0) {
-            const fullUpd: Record<string, unknown> = {
-              estado: "PAGADA",
-              modalidad: "CHEQUE",
-              modalidad_pago: "CHEQUE",
-              saldo_pendiente: 0,
-              monto_saldo: 0,
-              deuda_proveedor: 0,
-              fecha_pago_real: fechaPagoReal,
-              pagado_por: usuarioNombre,
-              updated_at: nowIso,
-            };
-            const { error: errFac } = await supabaseBrowser
-              .from("facturas_compras")
-              .update(fullUpd)
-              .eq("id", fac.id);
-            if (errFac) {
-              delete fullUpd.modalidad;
-              delete fullUpd.saldo_pendiente;
-              delete fullUpd.deuda_proveedor;
-              delete fullUpd.fecha_pago_real;
-              const { error: errFac2 } = await supabaseBrowser
-                .from("facturas_compras")
-                .update(fullUpd)
-                .eq("id", fac.id);
-              if (errFac2) {
-                const { error: errFacMin } = await supabaseBrowser
-                  .from("facturas_compras")
-                  .update({
-                    estado: "PAGADA",
-                    monto_saldo: 0,
-                    updated_at: nowIso,
-                  })
-                  .eq("id", fac.id);
-                if (errFacMin) {
-                  setErrorMsg(
-                    `No se pudo actualizar la factura #${fac.folio} a PAGADA: ${errFacMin.message}`
-                  );
-                  return;
-                }
-              }
-            }
-          } else {
-            const nextFecha = remaining
-              .map((r) => String((r as Record<string, unknown>).fecha_vencimiento || ""))
-              .filter(Boolean)
-              .sort()[0];
-            const saldoRestante = remaining.reduce(
-              (s, r) =>
-                s +
-                Math.round(
-                  Number(
-                    (r as Record<string, unknown>).monto_capital ??
-                      (r as Record<string, unknown>).monto_cheque ??
-                      0
-                  )
-                ),
-              0
-            );
-            const partUpd: Record<string, unknown> = {
-              estado: "CHEQUE",
-              saldo_pendiente: saldoRestante,
-              monto_saldo: saldoRestante,
-              updated_at: nowIso,
-            };
-            if (nextFecha) {
-              partUpd.fecha_vencimiento_cheque = nextFecha;
-              partUpd.fecha_vencimiento = nextFecha;
-            }
-            const { error: errPart } = await supabaseBrowser
-              .from("facturas_compras")
-              .update(partUpd)
-              .eq("id", fac.id);
-            if (errPart) {
-              delete partUpd.saldo_pendiente;
-              await supabaseBrowser
-                .from("facturas_compras")
-                .update(partUpd)
-                .eq("id", fac.id);
-            }
-          }
-        }
-
         await revalidateComprasRoutesAction().catch(() => null);
-        onSuccess();
+        onSuccess({ numeroCheque: numChequeClean, facturasSaldadasIds });
         onClose();
         return;
       }
@@ -497,7 +516,10 @@ export function PagarChequeIndividualModal({
         return;
       }
 
-      onSuccess();
+      onSuccess({
+        numeroCheque: String(cheque.numeroCheque || "").trim(),
+        facturasSaldadasIds: cheque.facturas.map((f) => f.id),
+      });
       onClose();
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Error inesperado al pagar cheque.");
