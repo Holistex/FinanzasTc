@@ -2466,6 +2466,12 @@ export async function emitirCanjeChequesLoteAction(
   }
 }
 
+export async function revalidateComprasRoutesAction(): Promise<void> {
+  revalidatePath("/compras-tensacon/facturas-compras");
+  revalidatePath("/compras-tensacon/historico-pagos");
+  revalidatePath("/compras-tensacon/compromisos");
+}
+
 /**
  * Paga / cobra un cheque físico individual (consolidando todos sus tramos multi-factura).
  * Marca sus tramos como COBRADO, registra 1 egreso consolidado en pagos_facturas_compras/pagos_compras,
@@ -2890,6 +2896,30 @@ export async function pagarChequeIndividualAction(params: {
               updated_at: nowIso,
             })
             .in("id", targetIds);
+        }
+      }
+
+      if (numeroChequeLimpio) {
+        const { error: updChkNumErr } = await supabase
+          .from("cheques_compras")
+          .update({
+            estado: "COBRADO",
+            fecha_pago_real: params.fechaPagoReal,
+            pagado_por: usuarioSesion,
+            updated_at: nowIso,
+          })
+          .eq("numero_cheque", numeroChequeLimpio)
+          .in("estado", ["EMITIDO", "PENDIENTE"]);
+
+        if (updChkNumErr) {
+          await supabase
+            .from("cheques_compras")
+            .update({
+              estado: "COBRADO",
+              updated_at: nowIso,
+            })
+            .eq("numero_cheque", numeroChequeLimpio)
+            .in("estado", ["EMITIDO", "PENDIENTE"]);
         }
       }
     }

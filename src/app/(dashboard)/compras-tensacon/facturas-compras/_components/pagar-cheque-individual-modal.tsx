@@ -9,7 +9,10 @@ import {
   Loader2,
   X,
 } from "lucide-react";
-import { pagarChequeIndividualAction } from "@/actions/facturas-compras.actions";
+import {
+  pagarChequeIndividualAction,
+  revalidateComprasRoutesAction,
+} from "@/actions/facturas-compras.actions";
 import { waitForAuthenticatedSession } from "@/lib/fetchAllAuthenticated";
 import { supabaseBrowser } from "@/lib/supabaseBrowser";
 import { formatCLP, formatDateCL, getTodayDateCL } from "@/lib/utils";
@@ -321,7 +324,7 @@ export function PagarChequeIndividualModal({
           return;
         }
 
-        // Paso B: Solo si pagos_facturas_compras fue exitoso y existen tramos en cheques_compras, marcarlos como COBRADO
+        // Paso B: Solo si pagos_facturas_compras fue exitoso, marcar tramos en cheques_compras como COBRADO (por ID y por numero_cheque)
         if (effectiveChequeIds.length > 0) {
           const { error: errChk } = await supabaseBrowser
             .from("cheques_compras")
@@ -343,6 +346,34 @@ export function PagarChequeIndividualModal({
               .in("id", effectiveChequeIds);
             if (retryChk.error) {
               setErrorMsg(`Pago registrado, pero falló actualizar cheque: ${retryChk.error.message}`);
+              return;
+            }
+          }
+        }
+
+        if (numChequeClean) {
+          const { error: errChkNum } = await supabaseBrowser
+            .from("cheques_compras")
+            .update({
+              estado: "COBRADO",
+              fecha_pago_real: fechaPagoReal,
+              pagado_por: usuarioNombre,
+              updated_at: nowIso,
+            })
+            .eq("numero_cheque", numChequeClean)
+            .in("estado", ["EMITIDO", "PENDIENTE"]);
+
+          if (errChkNum) {
+            const retryChkNum = await supabaseBrowser
+              .from("cheques_compras")
+              .update({
+                estado: "COBRADO",
+                updated_at: nowIso,
+              })
+              .eq("numero_cheque", numChequeClean)
+              .in("estado", ["EMITIDO", "PENDIENTE"]);
+            if (retryChkNum.error) {
+              setErrorMsg(`Pago registrado, pero falló actualizar tramos por folio #${numChequeClean}: ${retryChkNum.error.message}`);
               return;
             }
           }
@@ -382,10 +413,26 @@ export function PagarChequeIndividualModal({
               delete fullUpd.saldo_pendiente;
               delete fullUpd.deuda_proveedor;
               delete fullUpd.fecha_pago_real;
-              await supabaseBrowser
+              const { error: errFac2 } = await supabaseBrowser
                 .from("facturas_compras")
                 .update(fullUpd)
                 .eq("id", fac.id);
+              if (errFac2) {
+                const { error: errFacMin } = await supabaseBrowser
+                  .from("facturas_compras")
+                  .update({
+                    estado: "PAGADA",
+                    monto_saldo: 0,
+                    updated_at: nowIso,
+                  })
+                  .eq("id", fac.id);
+                if (errFacMin) {
+                  setErrorMsg(
+                    `No se pudo actualizar la factura #${fac.folio} a PAGADA: ${errFacMin.message}`
+                  );
+                  return;
+                }
+              }
             }
           } else {
             const nextFecha = remaining
@@ -428,6 +475,7 @@ export function PagarChequeIndividualModal({
           }
         }
 
+        await revalidateComprasRoutesAction().catch(() => null);
         onSuccess();
         onClose();
         return;

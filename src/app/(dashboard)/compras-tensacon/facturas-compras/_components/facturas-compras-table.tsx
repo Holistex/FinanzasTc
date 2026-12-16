@@ -795,9 +795,16 @@ export function FacturasComprasTable({
     };
 
     for (const f of data) {
-      if (f.tipo_doc === 61) continue;
-      const activeCheques = (f.cheques || []).filter(
-        (c) => c.estado === "EMITIDO" || (c.estado as string) === "PENDIENTE"
+      if (
+        f.tipo_doc === 61 ||
+        String(f.estado || "").trim().toUpperCase() === "PAGADA"
+      ) {
+        continue;
+      }
+      const activeCheques = (f.cheques || []).filter((c) =>
+        ["EMITIDO", "PENDIENTE"].includes(
+          String(c.estado || "EMITIDO").trim().toUpperCase()
+        )
       );
 
       if (activeCheques.length > 0) {
@@ -904,7 +911,11 @@ export function FacturasComprasTable({
         ];
         const esCheque = mods.some((v) => v?.toUpperCase() === "CHEQUE");
         const saldo = getSaldoPendienteFactura(f);
-        if (esCheque && saldo > 0 && f.estado !== "PAGADA") {
+        if (
+          esCheque &&
+          saldo > 0 &&
+          String(f.estado || "").trim().toUpperCase() !== "PAGADA"
+        ) {
           const nro = String(f.numero_cheque || f.folio).trim();
           const banco = String(f.banco_emisor || "Banco").trim();
           const fecha = String(
