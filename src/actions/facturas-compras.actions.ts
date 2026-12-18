@@ -346,7 +346,7 @@ export async function getFacturasComprasAction(
       const totalUsado = rawNeteos
         .filter((n) => n.nota_credito_id === fc.id)
         .reduce((sum, n) => sum + Number(n.monto_neteado || 0), 0);
-      fc.saldo_restante_nc = Math.max(0, fc.monto_total - totalUsado);
+      fc.saldo_restante_nc = Math.max(0, Math.abs(fc.monto_total) - totalUsado);
     } else {
       // Para Facturas (DTE 33, etc.): calcular saldo deudor pendiente descontando neteos y cheques
       const neteosDeEstaFactura = enrichedNeteos.filter((n) => n.factura_id === fc.id);
@@ -591,12 +591,17 @@ export async function importarComprasCsvAction(
     while (true) {
       const { data } = await supabase
         .from("facturas_compras")
-        .select("id, rut_proveedor, folio")
+        .select("id, rut_proveedor, tipo_doc, folio")
         .order("id", { ascending: true })
         .range(from, from + pageSize - 1);
-      const batch = (data || []) as Array<{ id: string; rut_proveedor: string; folio: number }>;
+      const batch = (data || []) as Array<{
+        id: string;
+        rut_proveedor: string;
+        tipo_doc: number | null;
+        folio: number;
+      }>;
       for (const r of batch) {
-        const key = `${normalizeRut(r.rut_proveedor)}_${r.folio}`;
+        const key = `${normalizeRut(r.rut_proveedor)}-${Number(r.tipo_doc || 33)}-${r.folio}`;
         existingKeys.add(key);
         if (r.id) existingIdByKey.set(key, r.id);
       }
@@ -607,7 +612,7 @@ export async function importarComprasCsvAction(
     const localDb = readLocalDb();
     existingKeys = new Set(
       (localDb.facturas_compras || []).map(
-        (r) => `${normalizeRut(r.rut_proveedor)}_${r.folio}`
+        (r) => `${normalizeRut(r.rut_proveedor)}-${Number(r.tipo_doc || 33)}-${r.folio}`
       )
     );
   }
@@ -615,12 +620,13 @@ export async function importarComprasCsvAction(
   const summary = parseAndValidateComprasCsv(csvContent, existingKeys);
 
   if (summary.nuevasAInyectar.length > 0) {
-    // Deduplicación estricta en memoria
+    // Deduplicación estricta en memoria por (rut_proveedor + tipo_doc + folio)
     const seenBatchKeys = new Set<string>();
     const finalRowsToInsert: FacturaCompra[] = [];
 
     for (const row of summary.nuevasAInyectar) {
-      const compositeKey = `${normalizeRut(row.rut_proveedor)}_${row.folio}`;
+      const tipoDocNum = Number(row.tipo_doc || 33);
+      const compositeKey = `${normalizeRut(row.rut_proveedor)}-${tipoDocNum}-${row.folio}`;
       if (existingKeys.has(compositeKey) || seenBatchKeys.has(compositeKey)) {
         summary.omitidasPorDuplicidad.push({
           rut_proveedor: row.rut_proveedor,
@@ -634,12 +640,21 @@ export async function importarComprasCsvAction(
       }
       seenBatchKeys.add(compositeKey);
 
+      const isNC = tipoDocNum === 61;
+      const absMontoTotal = Math.abs(Number(row.monto_total || 0));
+      const montoTotalFinal = isNC ? absMontoTotal : row.monto_total;
+      const montoSaldoFinal = isNC
+        ? absMontoTotal
+        : row.condicion_pago === "CONTADO"
+        ? 0
+        : row.monto_saldo;
+
       finalRowsToInsert.push({
-        id: `fc-${Date.now()}-${row.folio}-${Math.random().toString(36).slice(2, 6)}`,
+        id: `fc-${Date.now()}-${tipoDocNum}-${row.folio}-${Math.random().toString(36).slice(2, 6)}`,
         nro: row.nro,
-        tipo_doc: row.tipo_doc,
+        tipo_doc: tipoDocNum,
         tipo_compra: row.tipo_compra,
-        rut_proveedor: row.rut_proveedor,
+        rut_proveedor: normalizeRut(row.rut_proveedor),
         razon_social: row.razon_social,
         folio: row.folio,
         fecha_docto: row.fecha_docto,
@@ -647,23 +662,31 @@ export async function importarComprasCsvAction(
         fecha_recepcion: row.fecha_recepcion || null,
         fecha_acuse_recibo: row.fecha_acuse_recibo || null,
         condicion_pago: row.condicion_pago,
-        monto_total: row.monto_total,
-        monto_saldo: row.condicion_pago === "CONTADO" ? 0 : row.monto_saldo,
-        deuda_proveedor: row.condicion_pago === "CONTADO" ? 0 : row.monto_saldo,
-        estado: row.estado,
+        monto_total: montoTotalFinal,
+        monto_saldo: montoSaldoFinal,
+        saldo_pendiente: montoSaldoFinal,
+        deuda_proveedor: isNC || row.condicion_pago === "CONTADO" ? 0 : row.monto_saldo,
+        estado: isNC ? "PENDIENTE" : row.estado,
         periodo_libro: normalizedPeriodoLibro || row.fecha_docto?.slice(0, 7) || null,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       });
     }
 
-    // Inserción en Supabase con cláusula ON CONFLICT DO NOTHING
+    // Inserción en Supabase con cláusula ON CONFLICT DO NOTHING sobre (rut_proveedor,tipo_doc,folio)
     if (isServerSupabaseConfigured() && finalRowsToInsert.length > 0) {
       const supabase = await createServerSupabaseClient();
       const payloadToUpsert = finalRowsToInsert.map((r) => {
+        const isNC = Number(r.tipo_doc) === 61;
+        const absTotal = Math.abs(Number(r.monto_total || 0));
+        const saldoInicial = isNC
+          ? absTotal
+          : r.monto_total <= 0
+          ? 0
+          : r.monto_saldo;
         const row: Record<string, unknown> = {
           nro: r.nro,
-          tipo_doc: r.tipo_doc,
+          tipo_doc: Number(r.tipo_doc || 33),
           tipo_compra: r.tipo_compra,
           rut_proveedor: r.rut_proveedor,
           razon_social: r.razon_social,
@@ -673,11 +696,11 @@ export async function importarComprasCsvAction(
           fecha_recepcion: r.fecha_recepcion,
           fecha_acuse_recibo: r.fecha_acuse_recibo,
           condicion_pago: r.condicion_pago,
-          monto_total: r.monto_total,
-          monto_saldo: r.tipo_doc === 61 || r.monto_total <= 0 ? 0 : r.monto_saldo,
-          saldo_pendiente: r.tipo_doc === 61 || r.monto_total <= 0 ? 0 : r.monto_saldo,
+          monto_total: isNC ? absTotal : r.monto_total,
+          monto_saldo: saldoInicial,
+          saldo_pendiente: saldoInicial,
           deuda_proveedor: r.deuda_proveedor,
-          estado: r.estado,
+          estado: isNC ? "PENDIENTE" : r.estado,
           periodo_libro: r.periodo_libro ?? null,
         };
         return row;
@@ -686,7 +709,7 @@ export async function importarComprasCsvAction(
       const { error } = await supabase.from("facturas_compras").upsert(
         payloadToUpsert,
         {
-          onConflict: "rut_proveedor,folio",
+          onConflict: "rut_proveedor,tipo_doc,folio",
           ignoreDuplicates: true,
         }
       );
@@ -704,12 +727,15 @@ export async function importarComprasCsvAction(
 
     const localExistingKeys = new Set(
       db.facturas_compras.map(
-        (f) => `${normalizeRut(f.rut_proveedor)}_${f.folio}`
+        (f) => `${normalizeRut(f.rut_proveedor)}-${Number(f.tipo_doc || 33)}-${f.folio}`
       )
     );
 
     const trulyNewRows = finalRowsToInsert.filter(
-      (r) => !localExistingKeys.has(`${normalizeRut(r.rut_proveedor)}_${r.folio}`)
+      (r) =>
+        !localExistingKeys.has(
+          `${normalizeRut(r.rut_proveedor)}-${Number(r.tipo_doc || 33)}-${r.folio}`
+        )
     );
 
     db.facturas_compras = [...trulyNewRows, ...db.facturas_compras];
@@ -717,14 +743,19 @@ export async function importarComprasCsvAction(
   }
 
   // Si se confirmó un Período de Libro, forzamos la actualización de `periodo_libro`
-  // tanto en documentos ya existentes en BD como en cualquier conflicto de rut+folio,
+  // tanto en documentos ya existentes en BD como en cualquier conflicto de rut+tipo_doc+folio,
   // sin sobrescribir estados de pago ni saldos.
   if (normalizedPeriodoLibro) {
     const csvCompositeKeys = new Set<string>([
-      ...summary.nuevasAInyectar.map((item) => `${normalizeRut(item.rut_proveedor)}_${item.folio}`),
+      ...summary.nuevasAInyectar.map(
+        (item) => `${normalizeRut(item.rut_proveedor)}-${Number(item.tipo_doc || 33)}-${item.folio}`
+      ),
       ...summary.omitidasPorDuplicidad
         .filter((item) => item.motivo === "EXISTE_EN_BD")
-        .map((item) => `${normalizeRut(item.rut_proveedor)}_${item.folio}`),
+        .map(
+          (item) =>
+            `${normalizeRut(item.rut_proveedor)}-${Number(item.tipo_doc || 33)}-${item.folio}`
+        ),
     ]);
 
     if (csvCompositeKeys.size > 0) {
@@ -753,7 +784,7 @@ export async function importarComprasCsvAction(
       if (db.facturas_compras && db.facturas_compras.length > 0) {
         let changed = false;
         db.facturas_compras = db.facturas_compras.map((f) => {
-          const k = `${normalizeRut(f.rut_proveedor)}_${f.folio}`;
+          const k = `${normalizeRut(f.rut_proveedor)}-${Number(f.tipo_doc || 33)}-${f.folio}`;
           if (csvCompositeKeys.has(k) && f.periodo_libro !== normalizedPeriodoLibro) {
             changed = true;
             return { ...f, periodo_libro: normalizedPeriodoLibro };

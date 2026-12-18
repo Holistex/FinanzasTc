@@ -530,7 +530,7 @@ export async function fetchFacturasComprasBrowser(): Promise<{
       const totalUsado = rawNeteos
         .filter((n) => n.nota_credito_id === fc.id)
         .reduce((sum, n) => sum + Number(n.monto_neteado || 0), 0);
-      fc.saldo_restante_nc = Math.max(0, fc.monto_total - totalUsado);
+      fc.saldo_restante_nc = Math.max(0, Math.abs(fc.monto_total) - totalUsado);
     } else {
       const neteosDeEstaFactura = enrichedNeteos.filter(
         (n) => n.factura_id === fc.id

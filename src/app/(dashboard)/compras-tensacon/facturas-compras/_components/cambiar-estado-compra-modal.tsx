@@ -170,19 +170,43 @@ export function CambiarEstadoCompraModal({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  // Filtrar Notas de Crédito disponibles del mismo proveedor con saldo > 0
+  const normalizarRut = (r?: string | null) =>
+    String(r || "").replace(/[^0-9kK]/g, "").toUpperCase();
+
+  const getNcSaldoDisponible = (nc: FacturaCompra): number => {
+    if (nc.saldo_restante_nc !== undefined && nc.saldo_restante_nc !== null) {
+      return Math.max(0, Number(nc.saldo_restante_nc));
+    }
+    const est = String(nc.estado || "").toUpperCase();
+    const ncRec = nc as unknown as Record<string, unknown>;
+    if (est === "PARCIAL") {
+      return Math.max(0, Number(ncRec.saldo_pendiente ?? nc.monto_saldo ?? 0));
+    }
+    return Math.max(
+      0,
+      Math.abs(
+        Number(
+          ncRec.saldo_pendiente ||
+            nc.monto_saldo ||
+            Math.abs(Number(nc.monto_total || 0))
+        )
+      )
+    );
+  };
+
+  // Filtrar Notas de Crédito disponibles del mismo proveedor con saldo > 0 (comparación normalizada sin puntos ni guiones)
   const availableNCs = useMemo(() => {
     if (!factura) return [];
-    const fRut = normalizeRut(factura.rut_proveedor);
-    return todasLasFacturas.filter((item) => {
-      if (item.tipo_doc !== 61) return false;
-      if (item.id === factura.id) return false;
-      if (normalizeRut(item.rut_proveedor) !== fRut) return false;
-      const saldoDisp =
-        item.saldo_restante_nc !== undefined
-          ? item.saldo_restante_nc
-          : item.monto_total;
-      return saldoDisp > 0;
+    const rutFacturaNorm = normalizarRut(factura.rut_proveedor);
+    return todasLasFacturas.filter((doc) => {
+      if (Number(doc.tipo_doc) !== 61) return false;
+      if (doc.id === factura.id) return false;
+      if (normalizarRut(doc.rut_proveedor) !== rutFacturaNorm) return false;
+
+      const est = String(doc.estado || "").toUpperCase();
+      if (["APLICADA", "NETEO_NC", "ANULADA"].includes(est)) return false;
+
+      return getNcSaldoDisponible(doc) > 0;
     });
   }, [factura, todasLasFacturas]);
 
@@ -263,11 +287,7 @@ export function CambiarEstadoCompraModal({
   const selectedNc = availableNCs.find((n) => n.id === selectedNcId) || null;
   const saldoActualFactura =
     factura.monto_saldo !== undefined ? factura.monto_saldo : factura.monto_total;
-  const saldoDisponibleNc = selectedNc
-    ? selectedNc.saldo_restante_nc !== undefined
-      ? selectedNc.saldo_restante_nc
-      : selectedNc.monto_total
-    : 0;
+  const saldoDisponibleNc = selectedNc ? getNcSaldoDisponible(selectedNc) : 0;
   const montoANetear = Math.min(saldoActualFactura, saldoDisponibleNc);
   const nuevoSaldoPendienteNeteo = Math.max(0, saldoActualFactura - montoANetear);
 
@@ -1396,7 +1416,7 @@ export function CambiarEstadoCompraModal({
                   >
                     <option value="">-- Seleccionar Nota de Crédito (DTE 61) --</option>
                     {availableNCs.map((nc) => {
-                      const saldoNC = nc.saldo_restante_nc !== undefined ? nc.saldo_restante_nc : nc.monto_total;
+                      const saldoNC = getNcSaldoDisponible(nc);
                       return (
                         <option key={nc.id} value={nc.id}>
                           NC Folio #{nc.folio} — Saldo Disponible: {formatCLP(saldoNC)} (Emisión: {nc.fecha_docto})

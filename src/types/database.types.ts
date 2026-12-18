@@ -41,6 +41,7 @@ export interface MantenedorBanco {
 
 export type EstadoFacturaCompra =
   | "DEUDA_PROVEEDOR"
+  | "PENDIENTE"
   | "FACTORING"
   | "CONFIRMING"
   | "CHEQUE"

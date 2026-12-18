@@ -293,16 +293,19 @@ export function parseAndValidateComprasCsv(
     // Fecha Vencimiento = Fecha Docto + 30 días
     const fechaVencimiento = add30Days(parsedFechaDocto);
 
-    // Monto Total
+    // Monto Total (para NC DTE 61 normalizar siempre en valor absoluto positivo)
     const rawMontoTotal = row[montoTotalIdx]?.trim() || "0";
-    const montoTotal = parseSiiNumber(rawMontoTotal);
+    const parsedMonto = parseSiiNumber(rawMontoTotal);
+    const montoTotal = tipoDoc === 61 ? Math.abs(parsedMonto) : parsedMonto;
 
     // Por defecto, toda factura cargada desde el CSV SII general se asigna con condicion_pago = 'CREDITO'
     const condicionPago: CondicionPago = "CREDITO";
-    const montoSaldo = tipoDoc === 61 ? 0 : montoTotal;
+    const montoSaldo = tipoDoc === 61 ? Math.abs(montoTotal) : montoTotal;
+    const estadoInicial: EstadoFacturaCompra =
+      tipoDoc === 61 ? "PENDIENTE" : "DEUDA_PROVEEDOR";
 
-    // Composite Unique Key: RUT Proveedor + Folio
-    const compositeKey = `${cleanRut}_${folio}`;
+    // Composite Unique Key: RUT Proveedor + Tipo Doc + Folio
+    const compositeKey = `${cleanRut}-${tipoDoc}-${folio}`;
 
     // Verificación de duplicidad en BD
     if (existingKeys.has(compositeKey)) {
@@ -346,7 +349,7 @@ export function parseAndValidateComprasCsv(
       condicion_pago: condicionPago,
       monto_total: montoTotal,
       monto_saldo: montoSaldo,
-      estado: "DEUDA_PROVEEDOR",
+      estado: estadoInicial,
       fila_origen: filaReal,
     });
   }
