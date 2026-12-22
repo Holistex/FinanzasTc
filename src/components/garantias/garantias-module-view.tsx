@@ -1081,6 +1081,20 @@ export function GarantiasModuleView({
     [items]
   );
 
+  // Total Monto UF excluyendo pólizas vencidas / no renovadas (solo Vigentes y Por Vencer)
+  const totalMontoUfActivo = useMemo(() => {
+    return items
+      .filter((p) => {
+        const rec = p as unknown as Record<string, unknown>;
+        if (rec.no_renovada === true) return false;
+        if (p.estado === "VENCIDA") return false;
+        if (typeof p.dias_restantes === "number" && p.dias_restantes < 1) return false;
+        if (p.moneda === "CLP" || p.moneda === "USD") return false;
+        return p.estado === "VIGENTE" || p.estado === "PROXIMA_A_VENCER";
+      })
+      .reduce((acc, p) => acc + Number(p.monto_uf ?? p.monto ?? 0), 0);
+  }, [items]);
+
   const handleExportarPolizasPDF = async () => {
     const polizasEnCurso = items.filter(
       (item) => item.estado === "VIGENTE" || item.estado === "PROXIMA_A_VENCER"
@@ -1202,16 +1216,18 @@ export function GarantiasModuleView({
           </div>
           <div
             className="mt-2 text-lg font-extrabold text-blue-700 font-mono truncate"
-            title={`UF ${kpis.totalMontoUf.toLocaleString("es-CL", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+            title={`UF ${(isBoleta ? kpis.totalMontoUf : totalMontoUfActivo).toLocaleString("es-CL", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
           >
-            UF {kpis.totalMontoUf.toLocaleString("es-CL", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            UF {(isBoleta ? kpis.totalMontoUf : totalMontoUfActivo).toLocaleString("es-CL", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </div>
           {isBoleta && kpis.totalMontoClp > 0 ? (
             <div className="text-xs font-mono font-bold text-slate-700 mt-0.5 truncate">
               $ {Math.round(kpis.totalMontoClp).toLocaleString("es-CL")} CLP
             </div>
           ) : (
-            <div className="text-[10px] text-slate-400 mt-0.5">Unidades de Fomento</div>
+            <div className="text-[10px] text-slate-400 mt-0.5">
+              {isBoleta ? "Unidades de Fomento" : "Vigentes y por vencer (UF)"}
+            </div>
           )}
         </div>
 
