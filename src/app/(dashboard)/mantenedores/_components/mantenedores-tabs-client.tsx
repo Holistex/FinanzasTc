@@ -50,6 +50,7 @@ interface MantenedoresTabsClientProps {
   initialConfirming: EmpresaConfirming[];
   initialBancos?: MantenedorBanco[];
   canManage?: boolean;
+  allowedTabs?: string[];
 }
 
 export function MantenedoresTabsClient({
@@ -58,10 +59,30 @@ export function MantenedoresTabsClient({
   initialConfirming,
   initialBancos = [],
   canManage = false,
+  allowedTabs,
 }: MantenedoresTabsClientProps) {
+  const tabPermMap: Record<
+    "CLIENTES" | "PROVEEDORES" | "CONFIRMING" | "BANCOS",
+    string
+  > = {
+    CLIENTES: "factoring_clientes",
+    PROVEEDORES: "factoring_proveedores",
+    CONFIRMING: "confirming",
+    BANCOS: "bancos",
+  };
+  const visibleTabIds = (
+    ["CLIENTES", "PROVEEDORES", "CONFIRMING", "BANCOS"] as const
+  ).filter((t) => !allowedTabs || allowedTabs.includes(tabPermMap[t]));
+
   const [activeTab, setActiveTab] = useState<
     "CLIENTES" | "PROVEEDORES" | "CONFIRMING" | "BANCOS"
-  >("CLIENTES");
+  >(visibleTabIds[0] || "CLIENTES");
+
+  useEffect(() => {
+    if (visibleTabIds.length > 0 && !visibleTabIds.includes(activeTab)) {
+      setActiveTab(visibleTabIds[0]);
+    }
+  }, [activeTab, visibleTabIds]);
   const [allClientes, setAllClientes] =
     useState<EmpresaFactoringCliente[]>(initialClientes);
   const [allProveedores, setAllProveedores] =
@@ -680,30 +701,30 @@ export function MantenedoresTabsClient({
         onChange={setActiveTab}
         tabs={[
           {
-            id: "CLIENTES",
+            id: "CLIENTES" as const,
             label: "Empresa Factoring Cliente",
             icon: Landmark,
             count: clientes.length,
           },
           {
-            id: "PROVEEDORES",
+            id: "PROVEEDORES" as const,
             label: "Empresa Factoring Proveedores",
             icon: Building2,
             count: proveedores.length,
           },
           {
-            id: "CONFIRMING",
+            id: "CONFIRMING" as const,
             label: "Empresa Confirming",
             icon: ShieldCheck,
             count: confirmingList.length,
           },
           {
-            id: "BANCOS",
+            id: "BANCOS" as const,
             label: "Bancos",
             icon: Landmark,
             count: bancosList.length,
           },
-        ]}
+        ].filter((t) => visibleTabIds.includes(t.id))}
       />
 
       {/* =====================================================================

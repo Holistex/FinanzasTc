@@ -12,7 +12,7 @@ import {
 } from "@/types/database.types";
 import { MantenedoresTabsClient } from "../../mantenedores/_components/mantenedores-tabs-client";
 import { getServerUserSession } from "@/lib/auth/session";
-import { getModuleAccess } from "@/lib/permissions";
+import { getModuleAccess, getAllowedTabsForModule } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -71,6 +71,9 @@ export default async function MantenedoresFactoringConfigPage() {
     "mantenedor_factoring",
     "mantenedores",
   ]);
+  const allowedTabs = getAllowedTabsForModule(session, "mantenedor_factoring", [
+    "mantenedores",
+  ]);
 
   return (
     <MantenedoresTabsClient
@@ -79,6 +82,7 @@ export default async function MantenedoresFactoringConfigPage() {
       initialConfirming={confirming}
       initialBancos={bancos}
       canManage={canManage}
+      allowedTabs={allowedTabs}
     />
   );
 }

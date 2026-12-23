@@ -46,6 +46,7 @@ interface ReportesVentasClientProps {
   facturas: FacturaVenta[];
   catalogoOn: MantenedorON[];
   initialTab?: "reporte_ventas" | "deuda_clientes";
+  allowedTabs?: string[];
 }
 
 interface MonthlyPoint {
@@ -377,6 +378,7 @@ export function ReportesVentasClient({
   facturas: initialFacturas,
   catalogoOn: initialCatalogoOn,
   initialTab = "reporte_ventas",
+  allowedTabs,
 }: ReportesVentasClientProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -437,8 +439,17 @@ export function ReportesVentasClient({
   const urlTabParam = String(searchParams?.get("tab") || "")
     .trim()
     .toLowerCase();
+  const showEvolucion = !allowedTabs || allowedTabs.includes("evolucion");
+  const showDeudaClientes = !allowedTabs || allowedTabs.includes("deuda_clientes");
+
   const resolvedInitialTab: ReporteTab =
     urlTabParam === "deuda_clientes" || urlTabParam === "deuda-clientes"
+      ? showDeudaClientes
+        ? "deuda_clientes"
+        : "reporte_ventas"
+      : initialTab === "deuda_clientes" && !showDeudaClientes
+      ? "reporte_ventas"
+      : !showEvolucion && showDeudaClientes
       ? "deuda_clientes"
       : initialTab;
 
@@ -448,12 +459,16 @@ export function ReportesVentasClient({
     const param = String(searchParams?.get("tab") || "")
       .trim()
       .toLowerCase();
-    if (param === "deuda_clientes" || param === "deuda-clientes") {
+    if ((param === "deuda_clientes" || param === "deuda-clientes") && showDeudaClientes) {
       setActiveTab("deuda_clientes");
-    } else if (param === "reporte_ventas" || param === "reporte-ventas") {
+    } else if ((param === "reporte_ventas" || param === "reporte-ventas") && showEvolucion) {
+      setActiveTab("reporte_ventas");
+    } else if (activeTab === "reporte_ventas" && !showEvolucion && showDeudaClientes) {
+      setActiveTab("deuda_clientes");
+    } else if (activeTab === "deuda_clientes" && !showDeudaClientes && showEvolucion) {
       setActiveTab("reporte_ventas");
     }
-  }, [searchParams]);
+  }, [searchParams, showEvolucion, showDeudaClientes, activeTab]);
 
   const handleTabChange = (nextTab: ReporteTab) => {
     setActiveTab(nextTab);
@@ -1665,6 +1680,7 @@ export function ReportesVentasClient({
           aria-label="Secciones de Reportes de Ventas"
           className="inline-flex items-center gap-1 rounded-xl bg-slate-200/70 p-1 border border-slate-200"
         >
+          {showEvolucion && (
           <button
             type="button"
             role="tab"
@@ -1687,7 +1703,9 @@ export function ReportesVentasClient({
             />
             Reporte Ventas
           </button>
+          )}
 
+          {showDeudaClientes && (
           <button
             type="button"
             role="tab"
@@ -1720,6 +1738,7 @@ export function ReportesVentasClient({
               {deudaClientesData.factoringDocsCount}
             </span>
           </button>
+          )}
         </div>
 
         {activeTab === "deuda_clientes" && (

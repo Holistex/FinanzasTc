@@ -5,7 +5,7 @@ import {
   getPolizasGarantiasAction,
 } from "@/actions/garantias.actions";
 import { getServerUserSession } from "@/lib/auth/session";
-import { getModuleAccess } from "@/lib/permissions";
+import { getModuleAccess, getAllowedTabsForModule } from "@/lib/permissions";
 import { ReportesGarantiasClient } from "./_components/reportes-garantias-client";
 
 export const dynamic = "force-dynamic";
@@ -37,10 +37,16 @@ export default async function ReportesGarantiasPage() {
     );
   }
 
+  const allowedTabs = getAllowedTabsForModule(session, "garantias_reportes", [
+    "reportes_garantias",
+    "gestion_garantias",
+  ]);
+
   return (
     <ReportesGarantiasClient
       polizas={polizasRes.items}
       boletas={boletasRes.items}
+      allowedTabs={allowedTabs}
     />
   );
 }

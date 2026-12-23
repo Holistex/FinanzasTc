@@ -211,7 +211,7 @@ export function PerfilesView({
     for (const m of MODULES_LIST) {
       defaultPerms[m.id] = "SIN_ACCESO";
       if (SUBMODULE_TABS[m.id]) {
-        defaultTabs[m.id] = SUBMODULE_TABS[m.id].map((t) => t.id);
+        defaultTabs[m.id] = [];
       }
     }
     setPermisos(defaultPerms);
@@ -253,7 +253,7 @@ export function PerfilesView({
         if (prev[moduloId] !== undefined) return prev;
         return {
           ...prev,
-          [moduloId]: SUBMODULE_TABS[moduloId].map((t) => t.id),
+          [moduloId]: [],
         };
       });
     }
@@ -262,8 +262,7 @@ export function PerfilesView({
   // Toggle de una pestaña interna
   const toggleTabPermiso = (moduloId: string, tabId: string) => {
     setTabPermisos((prev) => {
-      const current =
-        prev[moduloId] ?? SUBMODULE_TABS[moduloId]?.map((t) => t.id) ?? [];
+      const current = prev[moduloId] ?? [];
       const exists = current.includes(tabId);
       const next = exists
         ? current.filter((id) => id !== tabId)
@@ -315,8 +314,7 @@ export function PerfilesView({
       const nivel = permisos[m.id] || "SIN_ACCESO";
       mergedPermisos[m.id] = nivel;
       if (SUBMODULE_TABS[m.id] && nivel !== "SIN_ACCESO") {
-        const allowed =
-          tabPermisos[m.id] ?? SUBMODULE_TABS[m.id].map((t) => t.id);
+        const allowed = tabPermisos[m.id] ?? [];
         mergedPermisos[getModuleTabKey(m.id)] = allowed.join(",");
       }
     }
@@ -768,7 +766,7 @@ export function PerfilesView({
                           const actual = permisos[m.id] || "SIN_ACCESO";
                           const tabsDef = SUBMODULE_TABS[m.id];
                           const selectedTabs = tabsDef
-                            ? tabPermisos[m.id] ?? tabsDef.map((t) => t.id)
+                            ? tabPermisos[m.id] ?? []
                             : [];
                           return (
                             <div

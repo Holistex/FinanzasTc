@@ -54,6 +54,7 @@ interface MandantesCompaniasClientProps {
   initialEstadosBoletas?: MantenedorEstadoGarantia[];
   initialEstadosPolizas?: MantenedorEstadoGarantia[];
   canManage?: boolean;
+  allowedTabs?: string[];
 }
 
 export function MandantesCompaniasClient({
@@ -62,10 +63,30 @@ export function MandantesCompaniasClient({
   initialEstadosBoletas = [],
   initialEstadosPolizas = [],
   canManage = false,
+  allowedTabs,
 }: MandantesCompaniasClientProps) {
+  const tabPermMap: Record<
+    "MANDANTES" | "COMPANIAS" | "ESTADOS_BOLETAS" | "ESTADOS_POLIZAS",
+    string
+  > = {
+    MANDANTES: "mandantes",
+    COMPANIAS: "companias",
+    ESTADOS_BOLETAS: "estados_boletas",
+    ESTADOS_POLIZAS: "estados_polizas",
+  };
+  const visibleTabIds = (
+    ["MANDANTES", "COMPANIAS", "ESTADOS_BOLETAS", "ESTADOS_POLIZAS"] as const
+  ).filter((t) => !allowedTabs || allowedTabs.includes(tabPermMap[t]));
+
   const [activeTab, setActiveTab] = useState<
     "MANDANTES" | "COMPANIAS" | "ESTADOS_BOLETAS" | "ESTADOS_POLIZAS"
-  >("MANDANTES");
+  >(visibleTabIds[0] || "MANDANTES");
+
+  useEffect(() => {
+    if (visibleTabIds.length > 0 && !visibleTabIds.includes(activeTab)) {
+      setActiveTab(visibleTabIds[0]);
+    }
+  }, [activeTab, visibleTabIds]);
   const [allEstadosBoletas, setAllEstadosBoletas] =
     useState<MantenedorEstadoGarantia[]>(initialEstadosBoletas);
   const [allEstadosPolizas, setAllEstadosPolizas] =
@@ -650,30 +671,30 @@ export function MandantesCompaniasClient({
         }}
         tabs={[
           {
-            id: "MANDANTES",
+            id: "MANDANTES" as const,
             label: "Mandantes / Clientes de Obra",
             icon: Building2,
             count: mandantes.length,
           },
           {
-            id: "COMPANIAS",
+            id: "COMPANIAS" as const,
             label: "Compañías Aseguradoras / Bancos Emisores",
             icon: ShieldCheck,
             count: companias.length,
           },
           {
-            id: "ESTADOS_BOLETAS",
+            id: "ESTADOS_BOLETAS" as const,
             label: "Estados Boletas",
             icon: ListChecks,
             count: estadosBoletas.length,
           },
           {
-            id: "ESTADOS_POLIZAS",
+            id: "ESTADOS_POLIZAS" as const,
             label: "Estados Pólizas",
             icon: FileCheck2,
             count: estadosPolizas.length,
           },
-        ]}
+        ].filter((t) => visibleTabIds.includes(t.id))}
       />
 
       {/* TAB 1: MANDANTES */}

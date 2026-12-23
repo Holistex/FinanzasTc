@@ -16,7 +16,7 @@ import {
 } from "@/types/database.types";
 import { EXCLUDED_DTE_TYPES } from "@/services/sii-csv-parser";
 import { getServerUserSession } from "@/lib/auth/session";
-import { getModuleAccess } from "@/lib/permissions";
+import { getModuleAccess, getAllowedTabsForModule } from "@/lib/permissions";
 import { ReportesVentasClient } from "./_components/reportes-ventas-client";
 
 export const dynamic = "force-dynamic";
@@ -137,11 +137,18 @@ export default async function ReportesVentasPage({
       ? "deuda_clientes"
       : "reporte_ventas";
 
+  const allowedTabs = getAllowedTabsForModule(session, "reportes_ventas", [
+    "ventas_global",
+    "facturas_ventas",
+    "gestion_cobranza",
+  ]);
+
   return (
     <ReportesVentasClient
       facturas={facturas}
       catalogoOn={catalogoOn}
       initialTab={initialTab}
+      allowedTabs={allowedTabs}
     />
   );
 }

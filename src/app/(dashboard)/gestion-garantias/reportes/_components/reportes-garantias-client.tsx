@@ -229,11 +229,25 @@ function FoliosChips({ docs }: { docs: GarantiaItemWithRelations[] }) {
 export function ReportesGarantiasClient({
   polizas: initialPolizas,
   boletas: initialBoletas,
+  allowedTabs,
 }: {
   polizas: GarantiaItemWithRelations[];
   boletas: GarantiaItemWithRelations[];
+  allowedTabs?: string[];
 }) {
-  const [tab, setTab] = useState<TabReporte>("POLIZAS");
+  const showPolizas = !allowedTabs || allowedTabs.includes("polizas");
+  const showBoletas = !allowedTabs || allowedTabs.includes("boletas");
+  const initialTab: TabReporte = !showPolizas && showBoletas ? "BOLETAS" : "POLIZAS";
+
+  const [tab, setTab] = useState<TabReporte>(initialTab);
+
+  useEffect(() => {
+    if (tab === "POLIZAS" && !showPolizas && showBoletas) {
+      setTab("BOLETAS");
+    } else if (tab === "BOLETAS" && !showBoletas && showPolizas) {
+      setTab("POLIZAS");
+    }
+  }, [tab, showPolizas, showBoletas]);
   const [universo, setUniverso] = useState<UniversoFiltro>("ACTIVAS");
   const [onFiltro, setOnFiltro] = useState<string>("TODAS");
   const [entidadFiltro, setEntidadFiltro] = useState<string>("TODAS");
@@ -601,6 +615,7 @@ export function ReportesGarantiasClient({
       <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
         {/* Segmented Control */}
         <div className="inline-flex p-1 rounded-xl bg-slate-100 border border-slate-200 self-start">
+          {showPolizas && (
           <button
             type="button"
             onClick={() => handleTabChange("POLIZAS")}
@@ -617,7 +632,9 @@ export function ReportesGarantiasClient({
               {polizasFiltradas.length}
             </span>
           </button>
+          )}
 
+          {showBoletas && (
           <button
             type="button"
             onClick={() => handleTabChange("BOLETAS")}
@@ -634,6 +651,7 @@ export function ReportesGarantiasClient({
               {boletasFiltradas.length}
             </span>
           </button>
+          )}
         </div>
 
         {/* Filtros */}

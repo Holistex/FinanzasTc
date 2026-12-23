@@ -41,6 +41,7 @@ import { FactoringConfirmingTab } from "./factoring-confirming-tab";
 
 interface DeudaProveedoresClientProps {
   initialData: DeudaProveedoresResponse;
+  allowedTabs?: string[];
 }
 
 interface ModalDetalleState {
@@ -53,7 +54,10 @@ interface ModalDetalleState {
   facturas: FacturaCompra[];
 }
 
-export function DeudaProveedoresClient({ initialData }: DeudaProveedoresClientProps) {
+export function DeudaProveedoresClient({
+  initialData,
+  allowedTabs,
+}: DeudaProveedoresClientProps) {
   const queryClient = useQueryClient();
   // Caché de TanStack Query para render instantáneo
   const { data: queryData, isFetching, refetch } = useQuery({
@@ -94,10 +98,34 @@ export function DeudaProveedoresClient({ initialData }: DeudaProveedoresClientPr
     queryData?.todasLasFacturasPendientes ??
     initialData.todasLasFacturasPendientes;
 
+  const showDeudaGlobal = !allowedTabs || allowedTabs.includes("deuda_proveedores");
+  const showAnalisisProv = !allowedTabs || allowedTabs.includes("analisis_proveedor");
+  const showFactoringConf = !allowedTabs || allowedTabs.includes("factoring_confirming");
+
+  const firstAllowedDeudaTab: "DEUDA_GLOBAL" | "ANALISIS_PROVEEDOR" | "FACTORING_CONFIRMING" =
+    showDeudaGlobal
+      ? "DEUDA_GLOBAL"
+      : showAnalisisProv
+      ? "ANALISIS_PROVEEDOR"
+      : showFactoringConf
+      ? "FACTORING_CONFIRMING"
+      : "DEUDA_GLOBAL";
+
   // Pestaña activa: Resumen global vs Analítico Contable por Proveedor vs Factoring/Confirming
   const [activeTab, setActiveTab] = useState<
     "DEUDA_GLOBAL" | "ANALISIS_PROVEEDOR" | "FACTORING_CONFIRMING"
-  >("DEUDA_GLOBAL");
+  >(firstAllowedDeudaTab);
+
+  useEffect(() => {
+    if (!allowedTabs || allowedTabs.length === 0) return;
+    if (
+      (activeTab === "DEUDA_GLOBAL" && !showDeudaGlobal) ||
+      (activeTab === "ANALISIS_PROVEEDOR" && !showAnalisisProv) ||
+      (activeTab === "FACTORING_CONFIRMING" && !showFactoringConf)
+    ) {
+      setActiveTab(firstAllowedDeudaTab);
+    }
+  }, [allowedTabs, activeTab, showDeudaGlobal, showAnalisisProv, showFactoringConf, firstAllowedDeudaTab]);
 
   // Estados de filtrado e interacción
   const [selectedMonth, setSelectedMonth] = useState<string>("TODOS");
@@ -558,46 +586,58 @@ export function DeudaProveedoresClient({ initialData }: DeudaProveedoresClientPr
       </div>
 
       {/* Barra de Pestañas (Segmented Control) */}
+      {(showDeudaGlobal || showAnalisisProv || showFactoringConf) && (
       <div className="inline-flex flex-wrap items-center p-1 rounded-xl bg-slate-100 border border-slate-200/80 shadow-xs">
-        <button
-          type="button"
-          onClick={() => setActiveTab("DEUDA_GLOBAL")}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-            activeTab === "DEUDA_GLOBAL"
-              ? "bg-white text-slate-900 shadow-sm border border-slate-200/60"
-              : "text-slate-600 hover:text-slate-900"
-          }`}
-        >
-          <LineChartIcon className="h-3.5 w-3.5 text-[#E05A10]" />
-          <span>Deuda Proveedores</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab("ANALISIS_PROVEEDOR")}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-            activeTab === "ANALISIS_PROVEEDOR"
-              ? "bg-white text-slate-900 shadow-sm border border-slate-200/60"
-              : "text-slate-600 hover:text-slate-900"
-          }`}
-        >
-          <UserSearch className="h-3.5 w-3.5 text-[#E05A10]" />
-          <span>Análisis Proveedor</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab("FACTORING_CONFIRMING")}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-            activeTab === "FACTORING_CONFIRMING"
-              ? "bg-white text-slate-900 shadow-sm border border-slate-200/60"
-              : "text-slate-600 hover:text-slate-900"
-          }`}
-        >
-          <Landmark className="h-3.5 w-3.5 text-[#E05A10]" />
-          <span>Factoring/Confirming</span>
-        </button>
+        {showDeudaGlobal && (
+          <button
+            type="button"
+            onClick={() => setActiveTab("DEUDA_GLOBAL")}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              activeTab === "DEUDA_GLOBAL"
+                ? "bg-white text-slate-900 shadow-sm border border-slate-200/60"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <LineChartIcon className="h-3.5 w-3.5 text-[#E05A10]" />
+            <span>Deuda Proveedores</span>
+          </button>
+        )}
+        {showAnalisisProv && (
+          <button
+            type="button"
+            onClick={() => setActiveTab("ANALISIS_PROVEEDOR")}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              activeTab === "ANALISIS_PROVEEDOR"
+                ? "bg-white text-slate-900 shadow-sm border border-slate-200/60"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <UserSearch className="h-3.5 w-3.5 text-[#E05A10]" />
+            <span>Análisis Proveedor</span>
+          </button>
+        )}
+        {showFactoringConf && (
+          <button
+            type="button"
+            onClick={() => setActiveTab("FACTORING_CONFIRMING")}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              activeTab === "FACTORING_CONFIRMING"
+                ? "bg-white text-slate-900 shadow-sm border border-slate-200/60"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <Landmark className="h-3.5 w-3.5 text-[#E05A10]" />
+            <span>Factoring/Confirming</span>
+          </button>
+        )}
       </div>
+      )}
 
-      {activeTab === "ANALISIS_PROVEEDOR" ? (
+      {!showDeudaGlobal && !showAnalisisProv && !showFactoringConf ? (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-6 text-center text-sm text-amber-800">
+          No tienes pestañas internas habilitadas para este submódulo. Solicita acceso al Administrador.
+        </div>
+      ) : activeTab === "ANALISIS_PROVEEDOR" ? (
         <AnalisisProveedorTab todosLosDocumentos={todosLosDocumentos} />
       ) : activeTab === "FACTORING_CONFIRMING" ? (
         <FactoringConfirmingTab todosLosDocumentos={todosLosDocumentos} />

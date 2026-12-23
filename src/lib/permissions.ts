@@ -131,12 +131,7 @@ export interface SubmoduleTabDef {
 }
 
 export const SUBMODULE_TABS: Record<string, SubmoduleTabDef[]> = {
-  gestion_cobranza: [
-    { id: "pendientes", label: "Facturas Pendientes / Cartera" },
-    { id: "historial", label: "Cobranzas / Historial" },
-    { id: "semana", label: "Gestión por Semana" },
-    { id: "cobranza_cliente", label: "Cobranza por Cliente" },
-  ],
+  // A. VENTAS TENSACON
   facturas_ventas: [
     { id: "pendientes", label: "Facturas Pendientes / Deuda" },
     { id: "pagadas", label: "Facturas Pagadas" },
@@ -144,6 +139,18 @@ export const SUBMODULE_TABS: Record<string, SubmoduleTabDef[]> = {
     { id: "resumen", label: "Resumen" },
     { id: "emitidas_mes", label: "Emitidas del Mes" },
   ],
+  gestion_cobranza: [
+    { id: "pendientes", label: "Facturas Pendientes / Cartera" },
+    { id: "historial", label: "Cobranzas / Historial" },
+    { id: "semana", label: "Gestión por Semana" },
+    { id: "cobranza_cliente", label: "Cobranza por Cliente" },
+  ],
+  reportes_ventas: [
+    { id: "evolucion", label: "Evolución Deuda vs Recaudación" },
+    { id: "deuda_clientes", label: "Deuda Clientes" },
+  ],
+
+  // B. COMPRAS TENSACON
   facturas_compras: [
     { id: "cartera", label: "Facturas Pendientes / Cartera" },
     { id: "relacionada", label: "Emp. Relacionada" },
@@ -152,11 +159,20 @@ export const SUBMODULE_TABS: Record<string, SubmoduleTabDef[]> = {
     { id: "confirming", label: "Confirming" },
     { id: "fac_nc", label: "FAC/NC" },
   ],
+  deuda_proveedores: [
+    { id: "deuda_proveedores", label: "Deuda Proveedores" },
+    { id: "analisis_proveedor", label: "Análisis Proveedor" },
+    { id: "factoring_confirming", label: "Factoring/Confirming" },
+  ],
+
+  // C. TESORERÍA
   tesoreria_saldos: [
     { id: "por_clasificar", label: "Líneas por clasificar" },
     { id: "clasificados", label: "Movimientos Clasificados" },
     { id: "abonos", label: "Abonos" },
   ],
+
+  // D. GESTIÓN GARANTÍAS
   garantias_boletas: [
     { id: "vigentes", label: "Vigentes / Por Renovar" },
     { id: "vencidas", label: "No Renovadas / Vencidas" },
@@ -165,6 +181,12 @@ export const SUBMODULE_TABS: Record<string, SubmoduleTabDef[]> = {
     { id: "vigentes", label: "Vigentes / Por Renovar" },
     { id: "vencidas", label: "No Renovadas / Vencidas" },
   ],
+  garantias_reportes: [
+    { id: "polizas", label: "Pólizas" },
+    { id: "boletas", label: "Boletas" },
+  ],
+
+  // E. REG. LITIGIOS
   litigios_multas: [
     { id: "pendientes", label: "Pendientes" },
     { id: "pagadas", label: "Pagadas" },
@@ -177,6 +199,20 @@ export const SUBMODULE_TABS: Record<string, SubmoduleTabDef[]> = {
     { id: "pendientes", label: "En Tramitación / Pendientes" },
     { id: "finalizados", label: "Finalizados / Concluidos" },
   ],
+
+  // F. CONFIGURACIÓN
+  mantenedor_factoring: [
+    { id: "factoring_clientes", label: "Factoring Clientes" },
+    { id: "factoring_proveedores", label: "Factoring Proveedores" },
+    { id: "confirming", label: "Confirming" },
+    { id: "bancos", label: "Bancos" },
+  ],
+  mantenedor_mandantes_companias: [
+    { id: "mandantes", label: "Mandantes" },
+    { id: "companias", label: "Compañías" },
+    { id: "estados_boletas", label: "Estados Boletas" },
+    { id: "estados_polizas", label: "Estados Pólizas" },
+  ],
 };
 
 export function getModuleTabKey(moduleId: string): string {
@@ -185,7 +221,8 @@ export function getModuleTabKey(moduleId: string): string {
 
 /**
  * Extrae las pestañas permitidas para un submódulo desde un objeto `permisos`.
- * Si la clave `<moduleId>_tabs` no existe (perfiles previos), habilita todas las pestañas por defecto.
+ * Regla Deny-by-Default: si la clave `<moduleId>_tabs` no existe (o es nueva), retorna []
+ * hasta que el Administrador la habilite explícitamente.
  */
 export function parseAllowedTabsFromPermisos(
   permisos: Record<string, unknown> | null | undefined,
@@ -198,7 +235,7 @@ export function parseAllowedTabsFromPermisos(
   const raw = permisos?.[getModuleTabKey(moduleId)];
 
   if (raw === undefined || raw === null) {
-    return tabsDef.map((t) => t.id);
+    return [];
   }
 
   if (Array.isArray(raw)) {
@@ -214,7 +251,7 @@ export function parseAllowedTabsFromPermisos(
       .filter((id) => validIds.has(id));
   }
 
-  return tabsDef.map((t) => t.id);
+  return [];
 }
 
 /**
