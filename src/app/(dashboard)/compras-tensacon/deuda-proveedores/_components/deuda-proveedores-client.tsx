@@ -20,6 +20,7 @@ import {
   FileDown,
   LineChart as LineChartIcon,
   UserSearch,
+  Landmark,
 } from "lucide-react";
 import { LOGO_TENSACON_BASE64 } from "@/lib/pdf/logo-tensacon";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -36,6 +37,7 @@ import { QUERY_KEYS } from "@/lib/prefetch-helpers";
 import { DeudaProveedoresChart } from "./deuda-proveedores-chart";
 import { DeudaProveedoresAgingTable } from "./deuda-proveedores-aging-table";
 import { AnalisisProveedorTab } from "./analisis-proveedor-tab";
+import { FactoringConfirmingTab } from "./factoring-confirming-tab";
 
 interface DeudaProveedoresClientProps {
   initialData: DeudaProveedoresResponse;
@@ -92,10 +94,10 @@ export function DeudaProveedoresClient({ initialData }: DeudaProveedoresClientPr
     queryData?.todasLasFacturasPendientes ??
     initialData.todasLasFacturasPendientes;
 
-  // Pestaña activa: Resumen global vs Analítico Contable por Proveedor
-  const [activeTab, setActiveTab] = useState<"DEUDA_GLOBAL" | "ANALISIS_PROVEEDOR">(
-    "DEUDA_GLOBAL"
-  );
+  // Pestaña activa: Resumen global vs Analítico Contable por Proveedor vs Factoring/Confirming
+  const [activeTab, setActiveTab] = useState<
+    "DEUDA_GLOBAL" | "ANALISIS_PROVEEDOR" | "FACTORING_CONFIRMING"
+  >("DEUDA_GLOBAL");
 
   // Estados de filtrado e interacción
   const [selectedMonth, setSelectedMonth] = useState<string>("TODOS");
@@ -556,7 +558,7 @@ export function DeudaProveedoresClient({ initialData }: DeudaProveedoresClientPr
       </div>
 
       {/* Barra de Pestañas (Segmented Control) */}
-      <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200/80 shadow-xs">
+      <div className="inline-flex flex-wrap items-center p-1 rounded-xl bg-slate-100 border border-slate-200/80 shadow-xs">
         <button
           type="button"
           onClick={() => setActiveTab("DEUDA_GLOBAL")}
@@ -581,10 +583,24 @@ export function DeudaProveedoresClient({ initialData }: DeudaProveedoresClientPr
           <UserSearch className="h-3.5 w-3.5 text-[#E05A10]" />
           <span>Análisis Proveedor</span>
         </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("FACTORING_CONFIRMING")}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+            activeTab === "FACTORING_CONFIRMING"
+              ? "bg-white text-slate-900 shadow-sm border border-slate-200/60"
+              : "text-slate-600 hover:text-slate-900"
+          }`}
+        >
+          <Landmark className="h-3.5 w-3.5 text-[#E05A10]" />
+          <span>Factoring/Confirming</span>
+        </button>
       </div>
 
       {activeTab === "ANALISIS_PROVEEDOR" ? (
         <AnalisisProveedorTab todosLosDocumentos={todosLosDocumentos} />
+      ) : activeTab === "FACTORING_CONFIRMING" ? (
+        <FactoringConfirmingTab todosLosDocumentos={todosLosDocumentos} />
       ) : (
         <>
 
