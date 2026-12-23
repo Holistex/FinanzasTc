@@ -66,6 +66,27 @@ function classifyRawPermission(rawValue?: string | null): AccessLevel {
   return "SIN_ACCESO";
 }
 
+export function getModulePermission(
+  user: UserAccessSubject | null | undefined,
+  moduleKey: string
+): AccessLevel {
+  if (!user || !moduleKey) return "SIN_ACCESO";
+
+  const perfil = String(user.tipo_perfil || user.perfil || "")
+    .trim()
+    .toUpperCase();
+  if (user.esAdmin || perfil === "ADMINISTRADOR") {
+    return "GESTION";
+  }
+
+  const permisos = user.permisos || {};
+  const rawValue = permisos[moduleKey];
+  if (rawValue === undefined || rawValue === null || rawValue === "") {
+    return "SIN_ACCESO";
+  }
+  return classifyRawPermission(rawValue);
+}
+
 export function getModuleAccess(
   user: UserAccessSubject | null | undefined,
   moduleKeys: string[]

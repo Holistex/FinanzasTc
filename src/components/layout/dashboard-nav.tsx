@@ -43,6 +43,7 @@ import { TensaconUserSession } from "@/lib/auth/session";
 import { logoutAction } from "@/actions/auth.actions";
 import { supabaseBrowser } from "@/lib/supabaseBrowser";
 import { hasPermission } from "@/lib/auth/permissions";
+import { getModulePermission } from "@/lib/permissions";
 import { prefetchRouteData } from "@/lib/prefetch-helpers";
 
 // Componente memoizado para enlaces de nivel superior con prefetch silencioso al pasar el cursor
@@ -182,8 +183,7 @@ export function DashboardSidebar({
   const canHistoricoPagos = hasPermission(userSession, "historico_pagos_compras");
   const canCompromisos = hasPermission(userSession, "compromisos_compras");
   const canDeudaProveedores =
-    hasPermission(userSession, "facturas_compras") ||
-    hasPermission(userSession, "compras_global");
+    getModulePermission(userSession, "deuda_proveedores") !== "SIN_ACCESO";
   const canMatchFlexline = hasPermission(userSession, "match_flexline");
   const canComprasGroup =
     hasPermission(userSession, "compras_global") ||

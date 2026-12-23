@@ -386,6 +386,13 @@ export const MODULOS_SISTEMA_FINANZAS: ModuloSistema[] = [
     descripcion: "Obligaciones financieras por vencer y reporte PDF.",
   },
   {
+    id: "deuda_proveedores",
+    nombre: "Deuda Prov.",
+    categoria: "COMPRAS TENSACON",
+    descripcion:
+      "Evolución consolidada de deuda proveedores, analítico contable y factoring/confirming.",
+  },
+  {
     id: "match_flexline",
     nombre: "Match Flexline",
     categoria: "COMPRAS TENSACON",
