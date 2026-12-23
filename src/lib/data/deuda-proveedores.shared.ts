@@ -51,6 +51,7 @@ export interface DeudaProveedoresResponse {
   estratificacion: EstratoDeudaItem[];
   kpis: DeudaProveedoresKPIs;
   todasLasFacturasPendientes: FacturaCompra[];
+  todosLosDocumentos?: FacturaCompra[];
 }
 
 const MESES_NOMBRES = [
@@ -351,5 +352,6 @@ export function buildDeudaProveedoresResponse(
       promedioPorFactura,
     },
     todasLasFacturasPendientes: facturasPendientes,
+    todosLosDocumentos: rawCompras,
   };
 }
