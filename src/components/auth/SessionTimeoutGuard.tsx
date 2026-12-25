@@ -1,13 +1,37 @@
 "use client";
 
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import { Clock, LogOut, ShieldAlert } from "lucide-react";
 import { logoutAction } from "@/actions/auth.actions";
+import { supabaseBrowser } from "@/lib/supabaseBrowser";
 
-const INACTIVITY_LIMIT_MS = 30 * 60 * 1000; // 30 minutos (1,800,000 ms)
-const WARNING_BEFORE_MS = 2 * 60 * 1000; // Aviso preventivo últimos 2 minutos
+const DEFAULT_INACTIVITY_LIMIT_MS = 30 * 60 * 1000; // 30 minutos (1.800.000 ms)
+const EXTENDED_INACTIVITY_LIMIT_MS = 2 * 60 * 60 * 1000; // 2 horas (7.200.000 ms)
+const WARNING_BEFORE_MS = 60 * 1000; // Aviso preventivo 1 minuto antes del cierre
 const THROTTLE_MS = 5000; // Throttle de 5 segundos
-const STORAGE_KEY = "finanzas_core_last_activity";
+const STORAGE_KEY = "last_activity_at";
+
+const normalizarPerfil = (perfil?: string | null): string =>
+  (perfil || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim()
+    .toUpperCase();
+
+const PERFILES_2_HORAS = [
+  "PREVENCIONISTA",
+  "PRODUCCION",
+  "ADM EXT CASINO",
+  "PORTERIA",
+];
+
+export const obtenerTimeoutInactividadMs = (perfil?: string | null): number => {
+  const perfilNorm = normalizarPerfil(perfil);
+  const tiene2Horas = PERFILES_2_HORAS.some((p) => perfilNorm.includes(p));
+  return tiene2Horas
+    ? EXTENDED_INACTIVITY_LIMIT_MS
+    : DEFAULT_INACTIVITY_LIMIT_MS;
+};
 
 const ACTIVITY_EVENTS: Array<keyof WindowEventMap> = [
   "mousemove",
@@ -18,9 +42,19 @@ const ACTIVITY_EVENTS: Array<keyof WindowEventMap> = [
   "click",
 ];
 
-export function SessionTimeoutGuard() {
+interface SessionTimeoutGuardProps {
+  perfil?: string | null;
+}
+
+export function SessionTimeoutGuard({ perfil }: SessionTimeoutGuardProps) {
+  const timeoutMs = useMemo(
+    () => obtenerTimeoutInactividadMs(perfil),
+    [perfil]
+  );
+  const isTwoHours = timeoutMs === EXTENDED_INACTIVITY_LIMIT_MS;
+
   const [showWarning, setShowWarning] = useState(false);
-  const [remainingSeconds, setRemainingSeconds] = useState(120);
+  const [remainingSeconds, setRemainingSeconds] = useState(60);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
   const lastActivityRef = useRef<number>(Date.now());
@@ -38,6 +72,12 @@ export function SessionTimeoutGuard() {
     setIsLoggingOut(true);
 
     try {
+      await supabaseBrowser.auth.signOut();
+    } catch {
+      // Continuar con limpieza aunque falle Supabase signOut
+    }
+
+    try {
       await logoutAction();
     } catch {
       // Continuar con limpieza local aunque falle la llamada de red
@@ -46,13 +86,17 @@ export function SessionTimeoutGuard() {
     try {
       document.cookie = "tensacon_session=; path=/; max-age=0";
       localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem("finanzas_core_last_activity");
+      localStorage.clear();
       sessionStorage.clear();
     } catch {
       // Ignorar errores de almacenamiento restringido
     }
 
-    window.location.href = "/login?reason=inactivity";
-  }, []);
+    window.location.href = `/login?reason=inactivity&duration=${
+      isTwoHours ? "2h" : "30m"
+    }`;
+  }, [isTwoHours]);
 
   const recordActivity = useCallback((force = false) => {
     if (loggingOutRef.current) return;
@@ -74,7 +118,7 @@ export function SessionTimeoutGuard() {
 
   const handleContinueWorking = () => {
     setShowWarning(false);
-    setRemainingSeconds(120);
+    setRemainingSeconds(60);
     recordActivity(true);
   };
 
@@ -94,7 +138,7 @@ export function SessionTimeoutGuard() {
       if (Number.isFinite(remoteTs) && remoteTs > lastActivityRef.current) {
         lastActivityRef.current = remoteTs;
         const elapsed = Date.now() - remoteTs;
-        if (elapsed < INACTIVITY_LIMIT_MS - WARNING_BEFORE_MS) {
+        if (elapsed < timeoutMs - WARNING_BEFORE_MS) {
           setShowWarning(false);
         }
       }
@@ -106,7 +150,7 @@ export function SessionTimeoutGuard() {
       if (loggingOutRef.current) return;
 
       const elapsed = Date.now() - lastActivityRef.current;
-      const remainingMs = INACTIVITY_LIMIT_MS - elapsed;
+      const remainingMs = timeoutMs - elapsed;
 
       if (remainingMs <= 0) {
         setShowWarning(false);
@@ -129,7 +173,7 @@ export function SessionTimeoutGuard() {
       window.removeEventListener("storage", onStorage);
       window.clearInterval(intervalId);
     };
-  }, [executeLogout, recordActivity]);
+  }, [executeLogout, recordActivity, timeoutMs]);
 
   if (!showWarning) return null;
 

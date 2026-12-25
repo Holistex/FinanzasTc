@@ -26,7 +26,7 @@ export default async function DashboardLayout({
   return (
     <div className="flex flex-col lg:flex-row min-h-screen bg-[#F8FAFC] text-[#0F172A] overflow-x-hidden">
       {session && <SessionHeartbeat />}
-      {session && <SessionTimeoutGuard />}
+      {session && <SessionTimeoutGuard perfil={session.perfil} />}
       {session && <SupabaseAuthSessionGuard />}
       <DashboardSidebar
         isSupabaseLive={isSupabaseLive}

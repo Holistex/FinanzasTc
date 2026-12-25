@@ -25,11 +25,16 @@ export default function LoginPage() {
   const [cargando, setCargando] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [inactivityNotice, setInactivityNotice] = useState(false);
+  const [inactivityDurationLabel, setInactivityDurationLabel] =
+    useState("30 minutos");
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get("reason") === "inactivity") {
       setInactivityNotice(true);
+      setInactivityDurationLabel(
+        params.get("duration") === "2h" ? "2 horas" : "30 minutos"
+      );
     }
   }, []);
 
@@ -199,9 +204,8 @@ export default function LoginPage() {
             <div className="mb-5 flex items-start gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
               <span>
-                Su sesión fue cerrada automáticamente tras 30 minutos de
-                inactividad por seguridad. Inicie sesión nuevamente para
-                continuar.
+                Sesión cerrada automáticamente tras {inactivityDurationLabel} de
+                inactividad. Por favor, vuelva a iniciar sesión.
               </span>
             </div>
           )}
